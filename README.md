@@ -4,6 +4,14 @@ En lokal, webbaserad ljudredigerare — en förenklad BandLab/Descript med FFmpe
 och en AI-assistent som översätter svenska instruktioner till brainstorm-förslag eller
 validerade redigeringssteg (`EditPlan`) som körs via FFmpeg.
 
+## Skärmbilder
+
+![Tidslinjen med klipp, vågform och AI-panel](docs/screenshots/01-editor.png)
+
+| Ljudbiblioteket | AI-chatten i arbete |
+| --- | --- |
+| ![Ljudbiblioteket med sök och mappstöd](docs/screenshots/02-library.png) | ![AI-chatten: prompten har sänkt volymen och lagt till ljud på ett nytt spår](docs/screenshots/03-ai-chat.png) |
+
 ## Funktioner
 
 - **Import** av ljudfiler till projekt eller spår — normaliseras till `44100 Hz / stereo / PCM 16-bit`
