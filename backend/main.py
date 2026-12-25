@@ -44,6 +44,7 @@ import storage
 from ffmpeg_engine import (
     EditOperation,
     EditPlan,
+    ExportFormat,
     FFmpegMissingError,
     apply_edit_plan,
     export_audio,
@@ -136,7 +137,7 @@ class MergeRequest(BaseModel):
 
 class ExportSelectionsRequest(BaseModel):
     intervals: list[SelectionInterval] = Field(..., min_length=1)
-    fmt: Literal["wav", "mp3", "flac", "ogg"] = "wav"
+    fmt: ExportFormat = "wav"
 
 
 class ClipPatch(BaseModel):
@@ -2240,7 +2241,7 @@ def redo_project(project_id: str):
 # ── Export (mix av alla hörbara spår) ─────────────────────────────────────────
 
 @app.get("/api/projects/{project_id}/export")
-def export_project(project_id: str, fmt: Literal["wav", "mp3", "flac", "ogg"] = "mp3"):
+def export_project(project_id: str, fmt: ExportFormat = "mp3"):
     proj = _require_project(project_id)
     any_solo = any(t["solo"] for t in proj["tracks"])
     audible: list[tuple[Path, float, float]] = []

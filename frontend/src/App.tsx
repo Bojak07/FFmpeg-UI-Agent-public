@@ -175,7 +175,7 @@ export default function App() {
     })();
   }, []);
   // Format för "Exportera markeringar…" (klipp-zip)
-  const [exportFmt, setExportFmt] = useState<'wav' | 'mp3' | 'flac' | 'ogg'>('wav');
+  const [exportFmt, setExportFmt] = useState<'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a'>('wav');
 
   const activeTrack = project?.tracks.find((t) => t.id === activeTrackId) ?? null;
   // AI-panelens Ändringar-flik: undo_index kommer direkt från API:t
@@ -489,7 +489,7 @@ export default function App() {
       applyProject(await res.json());
     });
 
-  const handleExport = (format: 'wav' | 'mp3' | 'flac' | 'ogg') =>
+  const handleExport = (format: 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a') =>
     runTask(async () => {
       if (!project) return;
       const res = await fetch(

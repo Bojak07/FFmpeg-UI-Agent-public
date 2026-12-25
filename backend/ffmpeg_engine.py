@@ -9,6 +9,20 @@ from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
+# Exportformat → ffmpeg-codecflaggor. Delas av export_audio och mix_export så
+# att formatlistan aldrig kan drifta mellan dem. Filändelsen avgör containern
+# (så "opus" → .opus och "m4a" → .m4a/MP4); anroparen bygger den från fmt.
+ExportFormat = Literal["wav", "mp3", "flac", "ogg", "opus", "m4a"]
+
+EXPORT_CODECS: dict[ExportFormat, list[str]] = {
+    "wav": ["-c:a", "pcm_s16le"],
+    "mp3": ["-c:a", "libmp3lame", "-b:a", "192k"],
+    "flac": ["-c:a", "flac"],
+    "ogg": ["-c:a", "libvorbis", "-q:a", "6"],
+    "opus": ["-c:a", "libopus", "-b:a", "128k"],
+    "m4a": ["-c:a", "aac", "-b:a", "192k"],
+}
+
 
 class FFmpegMissingError(RuntimeError):
     """ffmpeg/ffprobe kunde inte hittas (varken env-override, PATH eller vanliga
@@ -495,15 +509,9 @@ def apply_edit_plan(plan: EditPlan, input_wav: Path, output_wav: Path) -> float:
     return get_audio_duration(output_wav)
 
 
-def export_audio(input_wav: Path, output_file: Path, fmt: Literal["wav", "mp3", "flac", "ogg"]) -> None:
+def export_audio(input_wav: Path, output_file: Path, fmt: ExportFormat) -> None:
     _check_binaries()
-    codec_map = {
-        "wav": ["-c:a", "pcm_s16le"],
-        "mp3": ["-c:a", "libmp3lame", "-b:a", "192k"],
-        "flac": ["-c:a", "flac"],
-        "ogg": ["-c:a", "libvorbis", "-q:a", "6"],
-    }
-    cmd = [ffmpeg_bin(), "-y", "-i", str(input_wav), *codec_map[fmt], str(output_file)]
+    cmd = [ffmpeg_bin(), "-y", "-i", str(input_wav), *EXPORT_CODECS[fmt], str(output_file)]
     subprocess.run(cmd, capture_output=True, text=True, check=True)
 
 
@@ -560,7 +568,7 @@ def render_track_mix(clips: list[dict], output_file: Path) -> float:
 def mix_export(
     track_files: list[tuple[Path, float, float]],
     output_file: Path,
-    fmt: Literal["wav", "mp3", "flac", "ogg"],
+    fmt: ExportFormat,
 ) -> None:
     """Blandar flera ljudspår (var sin volym + fördröjning) till en fil — export i Stadie 2.
 
@@ -570,12 +578,6 @@ def mix_export(
     börjar spela vid angiven tid istället för vid 0.
     """
     _check_binaries()
-    codec_map = {
-        "wav": ["-c:a", "pcm_s16le"],
-        "mp3": ["-c:a", "libmp3lame", "-b:a", "192k"],
-        "flac": ["-c:a", "flac"],
-        "ogg": ["-c:a", "libvorbis", "-q:a", "6"],
-    }
 
     def _parts(vol: float, offset: float) -> list[str]:
         parts = []
@@ -591,7 +593,7 @@ def mix_export(
         parts = _parts(vol, offset)
         if parts:
             cmd += ["-af", ",".join(parts)]
-        cmd += [*codec_map[fmt], str(output_file)]
+        cmd += [*EXPORT_CODECS[fmt], str(output_file)]
     else:
         chains = [
             f"[{i}:a]{','.join(_parts(vol, offset)) or 'anull'}[a{i}]"
@@ -605,6 +607,6 @@ def mix_export(
         cmd = [
             ffmpeg_bin(), "-y", *inputs,
             "-filter_complex", ";".join(chains),
-            "-map", "[out]", *codec_map[fmt], str(output_file),
+            "-map", "[out]", *EXPORT_CODECS[fmt], str(output_file),
         ]
     subprocess.run(cmd, capture_output=True, text=True, check=True)

@@ -26,8 +26,8 @@ interface TransportBarProps {
   onToggleMarkerMode: () => void;
   /** Om det aktiva spåret har markeringar — annars döljs exportgruppen */
   hasMarkers: boolean;
-  exportFmt: 'wav' | 'mp3' | 'flac' | 'ogg';
-  onExportFmtChange: (fmt: 'wav' | 'mp3' | 'flac' | 'ogg') => void;
+  exportFmt: 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a';
+  onExportFmtChange: (fmt: 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a') => void;
   onExportSelections: () => void;
   canExportSelections: boolean;
   onExportAll: () => void;
@@ -268,7 +268,7 @@ export function TransportBar({
           <div className="flex items-center gap-1 shrink-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5">
             <select
               value={exportFmt}
-              onChange={(e) => onExportFmtChange(e.target.value as 'wav' | 'mp3' | 'flac' | 'ogg')}
+              onChange={(e) => onExportFmtChange(e.target.value as 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a')}
               className="text-xs rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-600 focus:outline-none focus:ring-1 focus:ring-indigo-400"
               title="Format för export av markeringar"
             >
@@ -276,6 +276,8 @@ export function TransportBar({
               <option value="mp3">MP3</option>
               <option value="flac">FLAC</option>
               <option value="ogg">OGG</option>
+              <option value="opus">OPUS</option>
+              <option value="m4a">M4A (AAC)</option>
             </select>
             <button
               onClick={onExportSelections}

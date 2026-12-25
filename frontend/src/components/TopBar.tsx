@@ -6,7 +6,7 @@ interface TopBarProps {
   onOpenLibrary: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onExport: (format: 'wav' | 'mp3' | 'flac' | 'ogg') => void;
+  onExport: (format: 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a') => void;
   canUndo: boolean;
   canRedo: boolean;
   hasProject: boolean;
@@ -289,7 +289,7 @@ export function TopBar({
           <>
             <div className="fixed inset-0 z-10" onClick={() => setExportOpen(false)} />
             <div className="absolute right-0 top-full mt-1 z-20 bg-white border border-slate-200 rounded-lg shadow-lg py-1 min-w-35">
-              {(['wav', 'mp3', 'flac', 'ogg'] as const).map((fmt) => (
+              {(['wav', 'mp3', 'flac', 'ogg', 'opus', 'm4a'] as const).map((fmt) => (
                 <button
                   key={fmt}
                   onClick={() => { onExport(fmt); setExportOpen(false); }}

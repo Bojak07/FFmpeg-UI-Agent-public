@@ -24,7 +24,13 @@ import audio_gen
 import audio_stt
 import main
 import storage
-from ffmpeg_engine import EditOperation, _run_single_op, get_audio_duration
+from ffmpeg_engine import (
+    EditOperation,
+    _run_single_op,
+    export_audio,
+    get_audio_duration,
+    mix_export,
+)
 from main import app, projects
 
 client = TestClient(app)
@@ -1450,6 +1456,71 @@ def test_export_selections_zips_one_file_per_interval(project, tmp_path):
             dest = tmp_path / name
             dest.write_bytes(zf.read(name))
             assert main.get_audio_duration(dest) == pytest.approx(expected, abs=0.15)
+
+
+def _probe_codec(path: Path) -> str:
+    res = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "stream=codec_name", "-of", "json", str(path)],
+        capture_output=True, text=True, check=True,
+    )
+    return json.loads(res.stdout)["streams"][0]["codec_name"]
+
+
+@pytest.mark.parametrize(
+    "fmt,ext,codec",
+    [
+        ("wav", "wav", "pcm_s16le"),
+        ("mp3", "mp3", "mp3"),
+        ("flac", "flac", "flac"),
+        ("ogg", "ogg", "vorbis"),
+        ("opus", "opus", "opus"),
+        ("m4a", "m4a", "aac"),
+    ],
+)
+def test_export_audio_formats(tmp_path, fmt, ext, codec):
+    src = make_wav(tmp_path / "in.wav")
+    out = tmp_path / f"out.{ext}"
+    export_audio(src, out, fmt)  # type: ignore[arg-type]
+    assert _probe_codec(out) == codec
+    assert get_audio_duration(out) == pytest.approx(3.0, abs=0.15)
+
+
+@pytest.mark.parametrize("fmt,ext,codec", [("opus", "opus", "opus"), ("m4a", "m4a", "aac")])
+def test_mix_export_opus_and_m4a(tmp_path, fmt, ext, codec):
+    src = make_wav(tmp_path / "in.wav")
+    single = tmp_path / f"single.{ext}"
+    mix_export([(src, 1.0, 0.0)], single, fmt)  # type: ignore[arg-type]
+    assert _probe_codec(single) == codec
+    # Tvåspårsgrenen (filter_complex) ska koda samma codec.
+    mixed = tmp_path / f"mixed.{ext}"
+    mix_export([(src, 1.0, 0.0), (src, 0.5, 1.0)], mixed, fmt)  # type: ignore[arg-type]
+    assert _probe_codec(mixed) == codec
+    assert get_audio_duration(mixed) == pytest.approx(4.0, abs=0.15)
+
+
+def test_export_project_opus_and_m4a(project, tmp_path):
+    client_, pid, _tid = project
+    for fmt, ext, codec in [("opus", "opus", "opus"), ("m4a", "m4a", "aac")]:
+        res = client_.get(f"/api/projects/{pid}/export?fmt={fmt}")
+        assert res.status_code == 200, res.text
+        dest = tmp_path / f"export.{ext}"
+        dest.write_bytes(res.content)
+        assert _probe_codec(dest) == codec
+
+
+def test_export_selections_opus_format(project, tmp_path):
+    client_, pid, tid1 = project
+    res = client_.post(
+        track_url(pid, tid1, "export-selections"),
+        json={"intervals": [{"start": 0.5, "end": 1.5}], "fmt": "opus"},
+    )
+    assert res.status_code == 200, res.text
+    with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
+        assert zf.namelist() == ["klipp_1_0.50-1.50.opus"]
+        dest = tmp_path / "klipp_1_0.50-1.50.opus"
+        dest.write_bytes(zf.read(zf.namelist()[0]))
+    assert _probe_codec(dest) == "opus"
 
 
 def test_export_selections_validation(project):

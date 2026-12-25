@@ -30,8 +30,8 @@ validerade redigeringssteg (`EditPlan`) som körs via FFmpeg.
 - **Ångra/gör om på projektnivå** — fullständiga snapshots per steg
 - **Globalt ljudbibliotek** (med mappstöd och sök på namn/mapp) — lägg som klipp vid
   playhead (+ -knapp per rad) eller låt AI:n placera och arrangera det på spåren
-- **Export**: mixa alla hörbara spår till WAV/MP3/FLAC/OGG, eller exportera markeringar
-  som zip (en klippt fil per intervall)
+- **Export**: mixa alla hörbara spår till WAV/MP3/FLAC/OGG/OPUS/M4A (AAC), eller
+  exportera markeringar som zip (en klippt fil per intervall)
 - **Uppspelning**: simultan uppspelning av alla spår, playhead, loop,
   spellhastighet 0.25–4×, zoom
 
@@ -178,7 +178,7 @@ projektkatalog; strukturen persistas i SQLite (`backend/data/projects.db`).
 | | `POST /api/projects/{id}/brainstorm` | AI-förslag (redigerar inget, loggas i chatten) |
 | Tal→text | `POST /api/transcribe` | Mikrofon-inspelning (webm/opus) → text via Whisper på ljudgeneratorn |
 | Historik | `POST /api/projects/{id}/undo` · `/redo` | Ångra/gör om på projektnivå |
-| Export | `GET /api/projects/{id}/export?fmt=wav\|mp3\|flac\|ogg` | Mix av hörbara spår |
+| Export | `GET /api/projects/{id}/export?fmt=wav\|mp3\|flac\|ogg\|opus\|m4a` | Mix av hörbara spår |
 | | `POST .../tracks/{tid}/export-selections` | Zip: en klippt fil per intervall |
 | Bibliotek | `GET /api/library` · `POST /api/library/import` · `DELETE /api/library/{id}` | Globalt ljudbibliotek |
 | Filer | `GET /files/{…}` | Statisk filservering av workspace (ljud-URL:er) |
