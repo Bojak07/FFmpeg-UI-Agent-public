@@ -1,0 +1,19 @@
+# Beroenden för ljudgeneratorn (audio_server) — körs på GPU-noden, inte på klientmaskinen.
+#
+# RTX 5090 (Blackwell, sm_120) kräver torch >= 2.7 med CUDA 12.8:
+#   pip install torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu128
+# Därefter:
+#   pip install -r requirements.txt
+#
+# Stable Audio Open checkpoints require Stable Audio Tools (not Diffusers).
+
+fastapi>=0.115
+uvicorn[standard]>=0.32
+python-multipart>=0.0.12  # formulär/fil-parsning för FastAPI:s UploadFile — krävs av /transcribe (File(...))
+torch>=2.7
+torchaudio>=2.7
+stable-audio-tools==0.0.20
+pytorch-lightning==2.5.5
+soundfile>=0.12
+numpy<2
+faster-whisper>=1.0,<2

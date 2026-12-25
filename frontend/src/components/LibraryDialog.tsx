@@ -1,0 +1,289 @@
+import { useEffect, useRef, useState } from 'react';
+import type { LibraryEntry } from '../types';
+
+interface LibraryDialogProps {
+  onClose: () => void;
+  onError: (message: string) => void;
+  /** Lägger filen som klipp på det aktiva spåret vid playhead — undefined om
+   *  inget projekt/spår är valt (då döljs + -knappen per rad) */
+  onAddToProject?: (entry: LibraryEntry) => void;
+}
+
+// Backendns fel-svar innehåller en "detail"-text som är mer användbar än en
+// generisk statusrad (samma konvention som App.tsx readError).
+async function detailOf(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json();
+    if (typeof data?.detail === 'string' && data.detail.trim()) return data.detail;
+  } catch {
+    // bodyn var inte JSON — falla tillbaka på fallback
+  }
+  return fallback;
+}
+
+/** Modal för det globala ljudbiblioteket — import, förhandslyssning, borttag
+ *  och placering som klipp på tidslinjen (om ett projekt är öppet). */
+export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialogProps) {
+  const [entries, setEntries] = useState<LibraryEntry[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  // Sökfält: matchar ljudnamn och mappnamn — skriver man ett mappnamn visas
+  // alla ljud i den mappen
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? entries.filter(
+        (e) => e.name.toLowerCase().includes(q) || e.folder.toLowerCase().includes(q),
+      )
+    : entries;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const stopPlayback = () => {
+    audioRef.current?.pause();
+    audioRef.current = null;
+    setPlayingId(null);
+  };
+
+  // Ladda listan en gång vid öppning; stanna ljudet vid stängning
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch('/api/library');
+        if (res.ok) setEntries(await res.json());
+      } catch {
+        // backendn otillgänglig — listan förblir tom
+      }
+    })();
+    return stopPlayback;
+  }, []);
+
+  const handleImport = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setBusy(true);
+    try {
+      const form = new FormData();
+      // paths = webkitRelativePath per fil (samma ordning som files) så att
+      // backend kan bevara mappstrukturen vid mappuppladdning. Vanliga filval
+      // har inget webkitRelativePath → fallbacken ger mapp "".
+      for (const f of Array.from(files)) {
+        form.append('files', f);
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
+        form.append('paths', rel || f.name);
+      }
+      const res = await fetch('/api/library/import', { method: 'POST', body: form });
+      if (!res.ok) throw new Error(await detailOf(res, `Import misslyckades (${res.status})`));
+      setEntries(await res.json());
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Importen misslyckades.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (entry: LibraryEntry) => {
+    if (!window.confirm(`Ta bort "${entry.name}" från biblioteket?`)) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/library/${entry.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(await detailOf(res, `Kunde inte ta bort filen (${res.status})`));
+      if (playingId === entry.id) stopPlayback();
+      setEntries(await res.json());
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Kunde inte ta bort filen.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const togglePlay = (entry: LibraryEntry) => {
+    if (playingId === entry.id) {
+      stopPlayback();
+      return;
+    }
+    audioRef.current?.pause();
+    const audio = new Audio(`/files/library/${entry.filename}`);
+    audio.onended = () => {
+      audioRef.current = null;
+      setPlayingId(null);
+    };
+    audioRef.current = audio;
+    setPlayingId(entry.id);
+    void audio.play();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-lg bg-white shadow-xl border border-slate-200 p-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className="text-sm font-semibold text-slate-700">Ljudbibliotek</h2>
+        <p className="mt-1 text-xs text-slate-500">
+          Biblioteket är globalt — filerna här finns i alla projekt och sparas i appen.
+          Mappuppladdning bevarar undermapparnas struktur. Använd + -knappen på en rad
+          för att lägga ljudet som klipp på tidslinjen vid playhead, eller skriv en
+          instruktion i AI-chatten (t.ex. &quot;lägg trumfan på spår 1 vid 0 s&quot; eller
+          &quot;använd ljud från mappen Trummor&quot;), så placerar AI:n klippen på spåren
+          och arrangerar ljudet.
+        </p>
+
+        {entries.length > 0 && (
+          <div className="mt-3 relative">
+            <svg
+              width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <line x1="16.5" y1="16.5" x2="21" y2="21" />
+            </svg>
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Sök på ljudnamn eller mappnamn (t.ex. Trummor)…"
+              className="w-full pl-7 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 text-slate-700 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:border-transparent"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                title="Rensa sökningen"
+                className="absolute right-2 top-1/2 -translate-y-1/2 px-0.5 text-slate-400 hover:text-slate-600 transition-colors"
+              >
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                  <path d="M18 6L6 18M6 6l12 12" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
+
+        {entries.length === 0 ? (
+          <p className="mt-4 px-3 py-6 text-center text-xs text-slate-400 italic border border-dashed border-slate-200 rounded-lg">
+            Biblioteket är tomt — lägg till ljudfiler nedan.
+          </p>
+        ) : filtered.length === 0 ? (
+          <p className="mt-3 px-3 py-6 text-center text-xs text-slate-400 italic border border-dashed border-slate-200 rounded-lg">
+            Inga ljud matchar &quot;{query}&quot;.
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-1 max-h-64 overflow-y-auto">
+            {filtered.map((e) => (
+              <li
+                key={e.id}
+                className="flex items-center gap-2 px-2 py-1.5 rounded border border-slate-200 bg-white text-xs text-slate-600 group"
+              >
+                <button
+                  onClick={() => togglePlay(e)}
+                  className="w-7 h-7 shrink-0 flex items-center justify-center rounded-full bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition-colors"
+                  title={playingId === e.id ? 'Pausa' : 'Spela upp'}
+                >
+                  {playingId === e.id ? (
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                      <rect x="6" y="4" width="4" height="16" />
+                      <rect x="14" y="4" width="4" height="16" />
+                    </svg>
+                  ) : (
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                      <polygon points="6 4 20 12 6 20" />
+                    </svg>
+                  )}
+                </button>
+                <span className="font-medium shrink-0 truncate max-w-40">{e.name}</span>
+                {e.folder && (
+                  <span
+                    className="shrink-0 max-w-28 truncate px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200"
+                    title={`Mapp: ${e.folder}`}
+                  >
+                    📁 {e.folder}
+                  </span>
+                )}
+                <span className="tabular-nums flex-1 text-right text-slate-400">
+                  {e.duration.toFixed(1)} s
+                </span>
+                {onAddToProject && (
+                  <button
+                    onClick={() => onAddToProject(e)}
+                    disabled={busy}
+                    className="opacity-0 group-hover:opacity-100 px-1.5 py-1 text-indigo-500 hover:text-indigo-700 disabled:opacity-40 transition-opacity"
+                    title="Lägg till på tidslinjen (vid playhead)"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                      <path d="M12 5v14M5 12h14" />
+                    </svg>
+                  </button>
+                )}
+                <button
+                  onClick={() => void handleDelete(e)}
+                  disabled={busy}
+                  className="opacity-0 group-hover:opacity-100 px-1.5 py-1 text-slate-400 hover:text-rose-600 disabled:opacity-40 transition-opacity"
+                  title="Ta bort från biblioteket"
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="mt-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={busy}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+              Lägg till ljudfiler
+            </button>
+            <button
+              onClick={() => folderInputRef.current?.click()}
+              disabled={busy}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-white text-indigo-700 border border-indigo-300 hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              title="Lägg till en hel mapp — undermapparnas struktur bevaras"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+              Lägg till mapp
+            </button>
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*"
+            multiple
+            className="hidden"
+            onChange={(e) => { void handleImport(e.target.files); e.target.value = ''; }}
+          />
+          <input
+            ref={(el) => {
+              folderInputRef.current = el;
+              // webkitdirectory är ej i Reacts typdefinitioner — sätts via DOM
+              el?.setAttribute('webkitdirectory', '');
+              el?.setAttribute('directory', '');
+            }}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => { void handleImport(e.target.files); e.target.value = ''; }}
+          />
+          <button
+            onClick={onClose}
+            className="px-3 py-2 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+          >
+            Stäng
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

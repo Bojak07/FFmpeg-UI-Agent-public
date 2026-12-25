@@ -1,0 +1,150 @@
+export interface ClipState {
+  id: string;
+  track_id: string;
+  /** Visningsnamn (källfilens namn) */
+  name: string;
+  /** Workspace-relativ sökväg till källfilen — för vågform i klippblocket (/files/…) */
+  source_path: string;
+  /** Placering i spårets lokala tid (sekunder) */
+  start: number;
+  /** Sekunder in i källfilen (0 = från början) */
+  trim_in: number;
+  /** Sluttid i källfilen (0 = källans slut) */
+  trim_out: number;
+  /** Beräknad längd av backend — klienten räknar aldrig ut den */
+  duration: number;
+  gain_db: number | null;
+  fade_type: 'in' | 'out' | null;
+  fade_sec: number | null;
+}
+
+/** Ett steg i redigeringshistoriken — AI-turns har även prompt (chat-vyn) */
+export interface ChatEntry {
+  summary: string;
+  prompt: string | null;
+  /** Tidsstämpel för ordning i den gemensamma tråden (saknas på gamla entries) */
+  ts?: number | null;
+}
+
+/** En genomförbar idé som knapp under ett brainstorm-svar */
+export interface BrainstormIdea {
+  label: string;
+  prompt: string;
+}
+
+/** Ett brainstorming-meddelande (chat-läget som inte redigerar något) */
+export interface BrainstormMessage {
+  /** Finns bara på gamla meddelanden — chatten är numera projektgemensam */
+  track_id?: string;
+  prompt: string;
+  reply: string;
+  ideas?: BrainstormIdea[];
+  /** Tidsstämpel för ordning i den gemensamma tråden (saknas på gamla meddelanden) */
+  ts?: number | null;
+}
+
+export interface TrackState {
+  id: string;
+  name: string;
+  /** Namnet på den senaste importerade ljudkällan (tomt utan klipp) */
+  source_name: string;
+  /** Fördröjning i sekunder — spåret börjar spela vid denna globala tid */
+  offset: number;
+  /** Projektnivå, kopierad in per spår för UI-komfort */
+  can_undo: boolean;
+  can_redo: boolean;
+  duration: number;
+  audio_url: string | null;
+  clips: ClipState[];
+  muted: boolean;
+  solo: boolean;
+  volume: number;
+}
+
+/** PATCH-body för att ändra/flytta/trimma ett klipp */
+export interface ClipPatch {
+  start_sec?: number;
+  track_id?: string;
+  trim_in?: number;
+  trim_out?: number;
+}
+
+export interface ProjectState {
+  project_id: string;
+  name: string;
+  tracks: TrackState[];
+  /** Index för senaste tillämpade steg i history (−1 = inget tillämpat) */
+  undo_index: number;
+  /** Global redigeringshistorik (AI-turns har även prompt — chat-vyn) */
+  history: ChatEntry[];
+  chat: BrainstormMessage[];
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  created_at: number;
+  updated_at: number;
+  track_count: number;
+}
+
+export interface EditOperation {
+  action: string;
+  start_sec?: number | null;
+  end_sec?: number | null;
+  gain_db?: number | null;
+  fade_type?: string | null;
+  duration_sec?: number | null;
+  speed_factor?: number | null;
+  /** Spår-id:n att slå ihop (endast för merge-action) */
+  track_ids?: string[] | null;
+  /** Biblioteksfil att placera (endast för place-action) */
+  lib_id?: string | null;
+  /** Målspår: befintligt spår-id eller new_<n> (place/move); annars vilket
+   *  spår region-/overall-målet gäller (utan track_id gäller aktivt spår) */
+  track_id?: string | null;
+  /** Klipp att redigera (högsta prioritet i backendns målregler) */
+  clip_id?: string | null;
+}
+
+export interface LibraryEntry {
+  id: string;
+  name: string;
+  duration: number;
+  added_at: number;
+  /** Biblioteksrelativ sökväg — kan innehålla undermapp (mappimport) */
+  filename: string;
+  /** Mappen som filen kom från (tom för filer utan mapp) */
+  folder: string;
+}
+
+export interface EditPlan {
+  summary: string;
+  operations: EditOperation[];
+}
+
+export interface Selection {
+  start: number;
+  end: number;
+}
+
+export interface Marker extends Selection {
+  id: string;
+}
+
+export type GridDivision = 'auto' | 4 | 8 | 16;
+
+export interface MixerPatch {
+  muted?: boolean;
+  solo?: boolean;
+  volume?: number;
+  offset?: number;
+}
+
+/** Gällande LLM-leverantörskonfig (GET /api/llm/config) — nyckeln returneras aldrig */
+export interface LlmConfig {
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+  configured: boolean;
+}
