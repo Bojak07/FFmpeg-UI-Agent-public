@@ -24,7 +24,10 @@ pip install -r requirements.txt
 ```
 
 Modellen är **gated** på Hugging Face: acceptera villkoren på modellkortet och
-logga in med `hf auth login`.
+logga in med `hf auth login`. Modellen omfattas av **Stability AI Community
+License** — inte av repots MIT-licens — och kommersiell användning kräver
+kontroll mot <https://stability.ai/license>. Se `../THIRD_PARTY_LICENSES.md`
+(Whisper/`faster-whisper` är däremot MIT).
 
 ## Kör
 

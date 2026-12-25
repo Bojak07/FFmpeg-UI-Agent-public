@@ -233,3 +233,14 @@ Varje operations **mål** (prioritet): `clip_id` (specifikt klipp) →
   i varje projektkatalog. Ljudfilerna ligger på disk i `workspace/` (relativt
   `backend/`). Båda mapparna är gitignorerade.
 - **Kodregler, EditPlan-schema och tidslinje-/AI-panel-detaljer:** se `AGENTS.md`.
+
+## Licens
+
+Projektets egen kod är under **MIT** — se `LICENSE` (© 2026 Jakob Ternström).
+
+FFmpeg, Stable Audio och Whisper ingår **inte** i repot och omfattas inte av
+MIT-licensen: FFmpeg installeras separat (LGPL v2.1+/GPL v2+ beroende på build),
+Stable Audio Open Small är gated under Stability AI Community License (se
+modellkortet på Hugging Face för kommersiell användning), och Whisper /
+`faster-whisper` är MIT. Detaljer och vad som krävs vid distribution: se
+`THIRD_PARTY_LICENSES.md`.
