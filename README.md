@@ -23,8 +23,8 @@ validerade redigeringssteg (`EditPlan`) som körs via FFmpeg.
     (AI:n kan även flytta klipp mellan spår och skapa nya spår)
   - Konversationsminne: AI:n minns de senaste turnerna oavsett läge och vilket spår
     turnen skedde i; aktivt spår är standardmål för operationer utan explicit spår
-- **Tal-input till AI-chatten** — mikrofonknappen bredvid sänd-knappen spelar in rösten; Whisper
-  (på ljudgeneratorn, körs på CPU) gör om talet till text i promptfältet
+- **Tal-input till AI-chatten** — mikrofonknapp som spelar in rösten och fyller promptfältet
+  med text (valfritt tillägg via Whisper; se nedan)
 - **Ändringar-flik i AI-panelen** — separat ändringslogg över alla historiksteg (manuella
   och AI-turns) med tid och ångra-lägen, åtskild från chatten
 - **Ångra/gör om på projektnivå** — fullständiga snapshots per steg
@@ -40,6 +40,7 @@ validerade redigeringssteg (`EditPlan`) som körs via FFmpeg.
 - **Python 3.11+**
 - **Node 20+**
 - **`ffmpeg` och `ffprobe` på PATH** (hanteras av `backend/ffmpeg_engine.py`)
+- **GPU med CUDA** — bara om du vill använda de valfria ML-tilläggen (`audio_server`, se nedan)
 
 ## Komma igång
 
@@ -71,34 +72,27 @@ npm run dev
 Öppna `http://localhost:5173`. Vite proxar `/api` och `/files` till backend på port 8000,
 så ingen CORS-konfiguration behövs i utveckling.
 
-### Valfria ML-tillägg: ljudgenerator + tal-till-text
+### Valfria ML-tillägg: Stable Audio + Whisper
 
 Appens kärna (import, tidslinje, redigering, export, bibliotek, AI-chatt mot valfri
-LLM) fungerar helt utan ML-tjänster. Två frivilliga tillägg nås via den fristående
-tjänsten `audio_server/` (setup och start: se `audio_server/README.md`):
+LLM) fungerar helt utan ML-tjänster. De två tilläggen bor i samma fristående tjänst
+`audio_server/` (setup och start: se `audio_server/README.md`) — klienten behöver
+bara veta dess URL. Vad du vill ha avgör vilka miljövariabler du sätter i
+`backend/.env` (gitignorerad; mall: `backend/.env.example`):
 
-- **Tal-till-text (Whisper, `faster-whisper`):** körs på CPU (int8) — ingen GPU
-  behövs; modell `small` är ca 460 MB nedladdning. Driver mikrofonknappen i AI-chatten.
-- **Ljudgenerator (Stable Audio Open Small):** text-till-ljud via `generate`.
-  GPU rekommenderas (CPU blir mycket långsamt); modellen är gated på Hugging Face.
+| Vill du ha … | Sätt | Vad som händer |
+|---|---|---|
+| **Inget av dem** | Ingenting — starta inte `audio_server` | Allt utom `generate` och mikrofonknappen fungerar. `generate` ger 503 och mikrofonknappen döljs. |
+| **Bara Whisper** (tal → text i chatten) | `AUDIO_STT_URL=http://<värd>:8001/transcribe` | Mikrofonknappen visas; `generate` förblir avstängt. |
+| **Båda** | `AUDIO_GEN_URL=http://<värd>:8001/generate` | Tal-till-text leds automatiskt från samma värd/port, så båda slås på med en variabel. |
+| **Bara Stable Audio** | `AUDIO_GEN_URL` (som ovan) | Går inte att skilja från Whisper via miljövariabler i dag — samma tjänst laddar Whisper på CPU, så mikrofonknappen visas också. |
 
-Konfigurera via miljövariabler (t.ex. `backend/.env`, gitignorerad):
-
-| Variabel | Betydelse |
-|---|---|
-| `AUDIO_GEN_URL` | Ljudgeneratorns `/generate`-URL — utan den är `generate` avstängt |
-| `AUDIO_STT_URL` | Tal-till-text-URL — leds annars från `AUDIO_GEN_URL` (samma värd/port) |
-
-Tjänsten kan köras lokalt (`http://localhost:8001/…`) eller på en avlägsen nod
-(t.ex. en GPU-maskin nådd via Tailscale). Utan konfiguration svarar `generate` och
-`/api/transcribe` med 503 + konfigurationsbesked (ingen nätverksförsök); AI:n vet
-tillståndet via systemprompten och `GET /api/services` rapporterar config-läget —
-UI:t döljer mikrofonknappen när tal-till-text saknas. Resten av appen fungerar
-oförändrat.
-
-Uppdaterar du en befintlig nod: `git pull` och installera om beroenden om
-`audio_server/requirements.txt` ändrats (`audio_server/.venv` →
-`pip install -r requirements.txt`), starta om uvicorn-processen.
+**Förutsättningar (gäller båda tilläggen):** `audio_server` startar inte utan en
+CUDA-GPU — Stable Audio laddas först (gated på Hugging Face, kräver `HF_TOKEN`),
+Whisper därefter på CPU (int8). Tjänsten kan köras lokalt
+(`http://localhost:8001/…`) eller på en avlägsen GPU-nod nådd via Tailscale.
+Uppdaterar du en befintlig nod: `git pull`, installera om beroenden om
+`audio_server/requirements.txt` ändrats, och starta om uvicorn-processen.
 
 ### Windows — om `python`/`uvicorn`/`npm` inte finns på PATH
 
@@ -219,14 +213,9 @@ Varje operations **mål** (prioritet): `clip_id` (specifikt klipp) →
 
 ## Utvecklarnoter
 
-- **LLM-konfiguration:** `_llm_effective()` löser `(base_url, api_key, model)` —
-  DB-inställningar (UI:t, `PUT /api/llm/config`) går före miljövariablerna
-  `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` (gitignorerad `backend/.env` laddas vid
-  start; python-dotenv). Modellen faller tillbaka till `DEFAULT_LLM_MODEL`.
-  `_llm_client()` är OpenAI-kompatibel (valfri leverantör/selfhosted modell);
-  saknade värden ger 503 med tydligt svenskt meddelande. `GET /api/llm/config`
-  returnerar aldrig nyckeln (bara `has_api_key`); `GET /api/llm/models` proxar
-  leverantörens modellista (nätverksfel → 502).
+- **LLM-konfiguration:** se Komma igång → Backend. Teknisk detalj: DB-inställningar
+  (UI:t) går före miljövariablerna, och `GET /api/llm/config` returnerar aldrig
+  själva nyckeln (bara `has_api_key`).
 - **Persistence:** SQLite via `storage.py` (sökväg `backend/data/projects.db`,
   miljövariabeln `FFMPEG_UI_DB_PATH` overridar) + `history.json`/`undo_steps.json`
   i varje projektkatalog. Ljudfilerna ligger på disk i `workspace/` (relativt

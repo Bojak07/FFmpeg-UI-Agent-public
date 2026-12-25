@@ -7,12 +7,11 @@ och (2) gör om tal till text med [Whisper](https://github.com/SYSTRAN/faster-wh
 backend har inga ML-beroenden och POSTar hit via `backend/audio_gen.py` / `backend/audio_stt.py`.
 
 **Whisper körs medvetet på CPU (int8)** så att den aldrig delar VRAM med Stable Audio —
-båda modellerna kan därmed bo på samma maskin utan minneskonflikt.
+båda modellerna kan därmed bo på samma maskin utan minneskonflikt. Men tjänsten
+startar inte utan en CUDA-GPU: Stable Audio laddas först, Whisper därefter.
 
-Tjänsten är ett **valfritt tillägg**: klientens backend har inga ML-beroenden och
-behandlar den som konfigurerad bara när `AUDIO_GEN_URL` / `AUDIO_STT_URL` är satta —
-utan konfiguration svarar `generate`/mikrofonen 503 med konfigurationsbesked och
-resten av appen fungerar oförändrat (se rot-README:n).
+Tjänsten är ett **valfritt tillägg** — se rot-README:n för vad som händer utan
+konfiguration.
 
 ## Setup (på GPU-noden)
 
@@ -74,10 +73,11 @@ misslyckas svarar `/transcribe` 503 medan `/generate` fortsätter fungera.
 ## Klientkoppling
 
 Klientens `backend/audio_gen.py` pekar mot `AUDIO_GEN_URL` (obligatorisk —
-utans URL är `generate` avstängt) med timeout `AUDIO_GEN_TIMEOUT`
+utan URL är `generate` avstängt) med timeout `AUDIO_GEN_TIMEOUT`
 (default 180 s). AI:ns `generate`-action i EditPlan matas via `/api/projects/{pid}/prompt`.
 
 Tal-till-text: `backend/audio_stt.py` pekar mot `AUDIO_STT_URL`; utan den leds URL:en
 från `AUDIO_GEN_URL` (samma värd/port + `/transcribe`) med timeout `AUDIO_STT_TIMEOUT`
-(default 60 s). Exponeras mot UI:t via `POST /api/transcribe` (mikrofonknappen i
-AI-panelens composer).
+(default 60 s). Därför: bara `AUDIO_STT_URL` = Whisper utan `generate`; bara
+`AUDIO_GEN_URL` = båda. Exponeras mot UI:t via `POST /api/transcribe` (mikrofonknappen
+i AI-panelens composer).
