@@ -12,6 +12,10 @@ validerade redigeringssteg (`EditPlan`) som körs via FFmpeg.
 | --- | --- |
 | ![Ljudbiblioteket med sök och mappstöd](docs/screenshots/02-library.png) | ![AI-chatten: prompten har sänkt volymen och lagt till ljud på ett nytt spår](docs/screenshots/03-ai-chat.png) |
 
+AI-chatten i rörelse — Brainstorming- och Redigera-lägena i AI-panelen:
+
+![AI-chatten i arbete — Brainstorming och Redigera-lägena i AI-panelen](docs/screenshots/04-ai-chat-panel.gif)
+
 ## Funktioner
 
 - **Import** av ljudfiler till projekt eller spår — normaliseras till `44100 Hz / stereo / PCM 16-bit`
