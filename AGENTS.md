@@ -7,7 +7,8 @@ redigering via prompt.
   vågform per spår, markeringar, manuell FFmpeg-redigering, AI-prompt → validerat JSON-EditPlan
   (global chatt per projekt; AI:n kan även flytta klipp mellan spår), ångra/gör om, export,
   globalt ljudbibliotek (manuell placering vid playhead + AI:ns place).
-- **Ute (senare):** moln-DB (SQLite kvar), MIDI, VST, AI-driven klippdelning via prompt.
+- **Ute (senare):** moln-DB (SQLite kvar), MIDI, VST, dedikerad AI-`split`-action via prompt
+  (manuell delning finns via split-endpointen; region-volym och `cut` delar klipp som biverkan).
 
 ## Tech Stack
 - **Backend (`/backend`):** Python 3.11+, FastAPI, Uvicorn, Pydantic v2, `subprocess` mot lokal
