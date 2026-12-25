@@ -1,9 +1,5 @@
 ﻿# Projektinstruktioner: AI-driven Ljudredigerare
 
-> **Aktuell fas: Stadie 3** (klippbaserad tidslinje: klipp per spår, renderad mix.wav,
-> drag & drop, projektnivå-ångra). Stadie 1-2-sektionerna nedan är historiska —
-> Stadie 3-sektionen gäller och ersätter versionskedjan.
-
 ## Mål & Scope
 Lokal, webbaserad ljudredigerare (likt en förenklad BandLab/Descript) med AI-assisterad
 redigering via prompt.
@@ -11,7 +7,7 @@ redigering via prompt.
   vågform per spår, markeringar, manuell FFmpeg-redigering, AI-prompt → validerat JSON-EditPlan
   (global chatt per projekt; AI:n kan även flytta klipp mellan spår), ångra/gör om, export,
   globalt ljudbibliotek (manuell placering vid playhead + AI:ns place).
-- **Ute (framtida steg):** moln-DB (SQLite kvar), MIDI, VST, AI-driven klippdelning via prompt.
+- **Ute (senare):** moln-DB (SQLite kvar), MIDI, VST, AI-driven klippdelning via prompt.
 
 ## Tech Stack
 - **Backend (`/backend`):** Python 3.11+, FastAPI, Uvicorn, Pydantic v2, `subprocess` mot lokal
@@ -31,10 +27,10 @@ redigering via prompt.
    eller `{pid}/tr_xy/src_x.wav`) — library-filer löses via `LIBRARY_DIR`, övriga via `WORKSPACE`.
 2. **Säker FFmpeg-körning:** alltid `subprocess.run([...], shell=False, check=True)`. LLM:n får
    aldrig generera råa kommandon — endast validerade JSON-objekt enligt `EditPlan`-schemat.
-3. **Klippbaserad tidslinje (Stadie 3):** ett spår innehåller N klipp (källfil + `start_sec` i
+3. **Klippbaserad tidslinje:** ett spår innehåller N klipp (källfil + `start_sec` i
    spårets lokala tid + trim/gain/fade). Spårets ljudfil är en **renderad blandning** (`mix.wav`)
    som renderas om vid varje ändring (`render_track_mix`: per klipp `-ss/-t`-trim → fade →
-   volume → `adelay`; `amix …:normalize=0`). Ingen versionskedja längre.
+   volume → `adelay`; `amix …:normalize=0`).
 4. **Verifiering:** `pytest` i `/backend` och `npm run build` i `/frontend` efter kodändringar.
    Backend-pytest körs parallellt som standard (`backend/pytest.ini` + pytest-xdist; `-n 0` för
    sekventiell körning).
@@ -150,7 +146,7 @@ fade på det nya spåret efter place). Planen är **atomär**: fallerar ett steg
 hela pre-snapshoten igen och inget persistas — en halvtillämpad plan kan annars lämna
 spår/klipp utan renderad mix och utan ångra-steg (tysta spår med `audio_url: null`).
 
-## Klipp & spår (Stadie 3)
+## Klipp & spår
 - **Spår (max 10):** `id, dir, offset, muted, solo, volume, source_name, clips`. Spår 1:s dir =
   `""` (projektkatalogen), övriga `tr_{uuid8}/`. Spår-ID:n globalt unika (`tr_{uuid8}`).
 - **Klipp:** `id, track_id, position, source_path, source_name, start_sec, trim_in, trim_out,
@@ -213,8 +209,7 @@ spår/klipp utan renderad mix och utan ångra-steg (tysta spår med `audio_url: 
 - **Persistens:** `storage.py` äger allt SQL (projekt, spår, klipp, library). Klipp via
   `replace_clips`; spår via `replace_tracks` (utan versionskolumner). DB: `backend/data/projects.db`;
   env `FFMPEG_UI_DB_PATH` overridar (testerna använder `isolated_db`-fixturen — rör aldrig riktiga DB:n).
-  Återhämtning (`_recover_project`) bygger från DB + `history.json`; inga legacy-migrations
-  (Stadie 1-layouten är borta; gamla projekt raderades av användaren vid Stadie 3-rollout).
+  Återhämtning (`_recover_project`) bygger från DB + `history.json`; inga migrations.
 
 ## Ljudbibliotek & AI-arrangering (place)
 - Globalt bibliotek `workspace/library/` (`LIBRARY_DIR`): `POST /api/library/import` (form-fältet
