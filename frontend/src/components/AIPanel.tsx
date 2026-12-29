@@ -29,6 +29,7 @@ interface AIPanelProps {
    *  null är bara ett defensivt fallback om fältet saknas, då visas inga
    *  "Nu"/"Ångrad"-markeringar i Ändringar-fliken. */
   undoIndex: number | null;
+  pendingPrompt: string | null;
   disabled: boolean;
   /** Gällande LLM-konfig (null = backendn otillgänglig/ej laddad) — visas i headerknappen */
   llmConfig: LlmConfig | null;
@@ -52,6 +53,7 @@ export function AIPanel({
   history,
   brainstorm,
   undoIndex,
+  pendingPrompt,
   disabled,
   llmConfig,
   onOpenLlmSettings,
@@ -69,7 +71,6 @@ export function AIPanel({
   // false = backendn saknar konfiguration (dölj knappen).
   const [sttConfigured, setSttConfigured] = useState<boolean | null>(null);
   const [prompt, setPrompt] = useState('');
-  const [pending, setPending] = useState<string | null>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const changesRef = useRef<HTMLDivElement>(null);
 
@@ -82,7 +83,7 @@ export function AIPanel({
 
   // Pending-bubblan visas bara medan förfrågan pågår (disabled). Chatten är
   // projektgemensam, så den hänger kvar även om man växlar spår mitt i.
-  const pendingText = pending !== null && disabled ? pending : null;
+  const pendingText = pendingPrompt !== null && disabled ? pendingPrompt : null;
 
   // Auto-scrolla till senaste meddelandet / senaste ändringen
   useEffect(() => {
@@ -95,7 +96,6 @@ export function AIPanel({
   const submit = (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || disabled) return;
-    setPending(trimmed);
     setPrompt('');
     if (mode === 'brainstorm') onSubmitBrainstorm(trimmed);
     else onSubmitPrompt(trimmed);
@@ -106,7 +106,6 @@ export function AIPanel({
   const runIdea = (text: string) => {
     if (disabled) return;
     setMode('edit');
-    setPending(text);
     onSubmitPrompt(text);
   };
 

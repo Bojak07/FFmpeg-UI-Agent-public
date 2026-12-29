@@ -93,6 +93,8 @@ export default function App() {
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
+  // Pending-texten måste leva ovanför panelen, som unmountas när AI-panelen stängs.
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Dold WaveSurfer per spår (ljudmotorn) + vilka spår som spelar just nu
@@ -452,9 +454,10 @@ export default function App() {
       void refreshLibraryJobs();
     });
 
-  const handlePrompt = (prompt: string) =>
-    runTask(async () => {
-      if (!project) return;
+  const handlePrompt = (prompt: string) => {
+    if (!project) return;
+    setPendingPrompt(prompt);
+    void runTask(async () => {
       const body = {
         prompt,
         // Aktivt spår = standardmål för operationer utan track_id (chatten är global)
@@ -477,11 +480,13 @@ export default function App() {
       if (!res.ok) throw await readError(res, `AI-prompt misslyckades (${res.status})`);
       applyProject(await res.json());
       void refreshLibraryJobs();
-    });
+    }).finally(() => setPendingPrompt(null));
+  };
 
-  const handleBrainstorm = (prompt: string) =>
-    runTask(async () => {
-      if (!project) return;
+  const handleBrainstorm = (prompt: string) => {
+    if (!project) return;
+    setPendingPrompt(prompt);
+    void runTask(async () => {
       const res = await fetch(
         `${API_BASE}/api/projects/${project.project_id}/brainstorm`,
         {
@@ -492,7 +497,8 @@ export default function App() {
       );
       if (!res.ok) throw await readError(res, `Brainstorm misslyckades (${res.status})`);
       applyProject(await res.json());
-    });
+    }).finally(() => setPendingPrompt(null));
+  };
 
   const handleUndo = () =>
     runTask(async () => {
@@ -1169,6 +1175,7 @@ export default function App() {
               history={project?.history ?? []}
               brainstorm={project?.chat ?? []}
               undoIndex={undoIndex}
+              pendingPrompt={pendingPrompt}
               disabled={isBusy || !hasProject}
               llmConfig={llmConfig}
               onOpenLlmSettings={() => setLlmOpen(true)}
