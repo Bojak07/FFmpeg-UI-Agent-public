@@ -39,7 +39,7 @@ export interface BrainstormMessage {
   prompt: string;
   reply: string;
   ideas?: BrainstormIdea[];
-  /** Redigerings-turns från bakgrundsjobb markeras som edit; äldre chat-entries är brainstorm. */
+  /** Bakgrundsjobb markeras som edit och visas inte i Chatt; äldre chat-entries är brainstorm. */
   mode?: 'brainstorm' | 'edit';
   /** Tidsstämpel för ordning i den gemensamma tråden (saknas på gamla meddelanden) */
   ts?: number | null;

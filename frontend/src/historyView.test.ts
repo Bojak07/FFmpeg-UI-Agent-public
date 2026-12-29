@@ -67,10 +67,10 @@ describe('splitTimeline', () => {
     expect(chat.map((t) => t.mode)).toEqual(['edit', 'brainstorm']);
   });
 
-  it('bakgrundsjobb från Redigera behåller edit-mode i chatten', () => {
+  it('bakgrundsjobb från Redigera visas inte i chatten', () => {
     const jobTurn = { ...brainstorm('Konvertera biblioteket', 'Startade konvertering', 150), mode: 'edit' as const };
     const { chat } = splitTimeline([], [jobTurn], null);
-    expect(chat.map((t) => t.mode)).toEqual(['edit']);
+    expect(chat).toEqual([]);
   });
 
   it('Ändringar innehåller alla history-steg (manuella och AI) i ordning', () => {

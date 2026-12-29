@@ -62,7 +62,7 @@ export function formatTime(ts: number | null | undefined): string | null {
 /** Den sammanslagna tidslinjen — history (Redigera-logg + manuella steg) och
  *  brainstorm-loggen — splittrad på AI-panelens två flikar:
  *  Chatt = enbart konversation (AI-turns + brainstorm; manuella steg utan
- *  prompt exkluderas), Ändringar = alla history-steg med läget ur undoIndex. Sorteringsreglerna är desamma som den gamla tråden: entries utan
+ *  prompt och bakgrundsjobb exkluderas), Ändringar = alla history-steg med läget ur undoIndex. Sorteringsreglerna är desamma som den gamla tråden: entries utan
  *  ts (gamla) hamnar tidigast, och sorteringsstabiliteten bevarar ordningen
  *  history-före-brainstorm vid exakt lika tid. */
 export function splitTimeline(
@@ -86,6 +86,9 @@ export function splitTimeline(
     });
   });
   for (const m of brainstorm) {
+    // Bakgrundsjobb (t.ex. bibliotekskonvertering) hör till biblioteksdialogen,
+    // inte till konversationshistoriken i Chatt.
+    if (m.mode === 'edit') continue;
     merged.push({
       sortTs: m.ts ?? 0,
       turn: {

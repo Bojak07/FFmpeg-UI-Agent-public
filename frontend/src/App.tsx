@@ -1181,7 +1181,6 @@ export default function App() {
                 if (activeTrackId) handleRemoveMarker(activeTrackId, id);
               }}
               onJumpMarker={(t) => seekAll(t + (activeTrack?.offset ?? 0))}
-              libraryJobs={libraryJobs}
             />
           </div>
         ) : (

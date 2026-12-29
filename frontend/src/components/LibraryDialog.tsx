@@ -3,6 +3,8 @@ import type { LibraryEntry, LibraryJob } from '../types';
 import { filterLibraryEntries, libraryFileType, toggleFilterValue } from '../libraryFilters';
 import { LibraryJobStatus } from './LibraryJobStatus';
 
+const LIBRARY_PAGE_SIZE = 25;
+
 interface LibraryDialogProps {
   onClose: () => void;
   onError: (message: string) => void;
@@ -29,6 +31,7 @@ async function detailOf(res: Response, fallback: string): Promise<string> {
  *  och placering som klipp på tidslinjen (om ett projekt är öppet). */
 export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobStarted }: LibraryDialogProps) {
   const [entries, setEntries] = useState<LibraryEntry[]>([]);
+  const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
   const [convertBusy, setConvertBusy] = useState(false);
   const [targetFormat, setTargetFormat] = useState<'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a'>('mp3');
@@ -44,7 +47,12 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
 
   const fileTypes = Array.from(new Set(entries.map((entry) => libraryFileType(entry)))).sort();
   const filtered = filterLibraryEntries(entries, query, selectedFolders, selectedFileTypes);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / LIBRARY_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageStart = currentPage * LIBRARY_PAGE_SIZE;
+  const visibleEntries = filtered.slice(pageStart, pageStart + LIBRARY_PAGE_SIZE);
   const hasFilters = selectedFolders.length > 0 || selectedFileTypes.length > 0;
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -60,7 +68,10 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
     void (async () => {
       try {
         const res = await fetch('/api/library');
-        if (res.ok) setEntries(await res.json());
+        if (res.ok) {
+          setEntries(await res.json());
+          setPage(0);
+        }
       } catch {
         // backendn otillgänglig — listan förblir tom
       }
@@ -84,6 +95,7 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
       const res = await fetch('/api/library/import', { method: 'POST', body: form });
       if (!res.ok) throw new Error(await detailOf(res, `Import misslyckades (${res.status})`));
       setEntries(await res.json());
+      setPage(0);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Importen misslyckades.');
     } finally {
@@ -99,6 +111,7 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
       if (!res.ok) throw new Error(await detailOf(res, `Kunde inte ta bort filen (${res.status})`));
       if (playingId === entry.id) stopPlayback();
       setEntries(await res.json());
+      setPage(0);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Kunde inte ta bort filen.');
     } finally {
@@ -176,6 +189,7 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
                   onClick={() => {
                     setSelectedFolders([]);
                     setSelectedFileTypes([]);
+                    setPage(0);
                   }}
                   className="text-[10px] font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
                 >
@@ -185,24 +199,31 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
             </div>
             <fieldset className="mt-2">
               <legend className="text-[10px] font-medium text-slate-500">Mappar</legend>
-              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1.5">
-                {folderOptions.map((folder) => (
-                  <label
-                    key={`folder:${folder}`}
-                    className="flex items-center gap-1 text-[11px] text-slate-600"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedFolders.includes(folder)}
-                      onChange={() =>
-                        setSelectedFolders((current) => toggleFilterValue(current, folder))
-                      }
-                      className="h-3.5 w-3.5 accent-indigo-600"
-                    />
-                    <span className="max-w-40 truncate">{folder || 'Utan mapp'}</span>
-                  </label>
-                ))}
-              </div>
+              <details className="mt-1">
+                <summary className="cursor-pointer text-[11px] font-medium text-indigo-600 hover:text-indigo-800">
+                  Välj mappar ({folderOptions.length})
+                  {selectedFolders.length > 0 ? ` · ${selectedFolders.length} valda` : ''}
+                </summary>
+                <div className="mt-1 flex max-h-40 flex-wrap gap-x-3 gap-y-1.5 overflow-y-auto pr-1">
+                  {folderOptions.map((folder) => (
+                    <label
+                      key={`folder:${folder}`}
+                      className="flex items-center gap-1 text-[11px] text-slate-600"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedFolders.includes(folder)}
+                        onChange={() => {
+                          setSelectedFolders((current) => toggleFilterValue(current, folder));
+                          setPage(0);
+                        }}
+                        className="h-3.5 w-3.5 accent-indigo-600"
+                      />
+                      <span className="max-w-40 truncate">{folder || 'Utan mapp'}</span>
+                    </label>
+                  ))}
+                </div>
+              </details>
             </fieldset>
             <fieldset className="mt-2">
               <legend className="text-[10px] font-medium text-slate-500">Filtyper</legend>
@@ -215,9 +236,10 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
                     <input
                       type="checkbox"
                       checked={selectedFileTypes.includes(fileType)}
-                      onChange={() =>
-                        setSelectedFileTypes((current) => toggleFilterValue(current, fileType))
-                      }
+                      onChange={() => {
+                        setSelectedFileTypes((current) => toggleFilterValue(current, fileType));
+                        setPage(0);
+                      }}
                       className="h-3.5 w-3.5 accent-indigo-600"
                     />
                     <span>{fileType === 'unknown' ? 'Okänt' : fileType.toUpperCase()}</span>
@@ -270,9 +292,14 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
                 </button>
               </div>
               {jobs.length > 0 && (
-                <div className="mt-2">
-                  <LibraryJobStatus jobs={jobs} max={3} />
-                </div>
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-[11px] font-medium text-indigo-600 hover:text-indigo-800">
+                    Konverteringar ({jobs.length})
+                  </summary>
+                  <div className="mt-2 max-h-60 overflow-y-auto pr-1">
+                    <LibraryJobStatus jobs={jobs} max={3} />
+                  </div>
+                </details>
               )}
             </div>
           </div>
@@ -289,14 +316,20 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
             </svg>
             <input
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(0);
+              }}
               placeholder="Sök på ljudnamn eller mappnamn (t.ex. Trummor)…"
               className="w-full pl-7 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 text-slate-700 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:border-transparent"
             />
             {query && (
               <button
                 type="button"
-                onClick={() => setQuery('')}
+                onClick={() => {
+                  setQuery('');
+                  setPage(0);
+                }}
                 title="Rensa sökningen"
                 className="absolute right-2 top-1/2 -translate-y-1/2 px-0.5 text-slate-400 hover:text-slate-600 transition-colors"
               >
@@ -317,8 +350,9 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
             Inga ljud matchar sökningen eller filtren.
           </p>
         ) : (
-          <ul className="mt-3 space-y-1">
-            {filtered.map((e) => (
+          <div className="mt-3">
+          <ul className="max-h-[55vh] space-y-1 overflow-y-auto pr-1">
+            {visibleEntries.map((e) => (
               <li
                 key={e.id}
                 className="flex items-center gap-2 px-2 py-1.5 rounded border border-slate-200 bg-white text-xs text-slate-600 group"
@@ -374,6 +408,33 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
               </li>
             ))}
           </ul>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>
+              Visar {pageStart + 1}–{Math.min(pageStart + LIBRARY_PAGE_SIZE, filtered.length)} av {filtered.length}
+            </span>
+            {pageCount > 1 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage(Math.max(0, currentPage - 1))}
+                  disabled={currentPage === 0}
+                  className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Föregående
+                </button>
+                <span>Sida {currentPage + 1} / {pageCount}</span>
+                <button
+                  type="button"
+                  onClick={() => setPage(Math.min(pageCount - 1, currentPage + 1))}
+                  disabled={currentPage >= pageCount - 1}
+                  className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Nästa
+                </button>
+              </div>
+            )}
+          </div>
+          </div>
         )}
 
         </div>
