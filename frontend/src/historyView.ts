@@ -90,7 +90,7 @@ export function splitTimeline(
       sortTs: m.ts ?? 0,
       turn: {
         ts: m.ts ?? null,
-        mode: 'brainstorm',
+        mode: m.mode ?? 'brainstorm',
         prompt: m.prompt,
         reply: m.reply,
         ideas: m.ideas,

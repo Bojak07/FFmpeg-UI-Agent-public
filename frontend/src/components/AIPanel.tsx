@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { ChatEntry, BrainstormMessage, LlmConfig, Marker } from '../types';
+import type { ChatEntry, BrainstormMessage, LibraryJob, LlmConfig, Marker } from '../types';
+import { LibraryJobStatus } from './LibraryJobStatus';
 import { formatTime, splitTimeline, truncateQuotedNames } from '../historyView';
 import type { ChatMode } from '../historyView';
 
@@ -38,6 +39,7 @@ interface AIPanelProps {
   onToggleActive: (id: string) => void;
   onRemoveMarker: (id: string) => void;
   onJumpMarker: (t: number) => void;
+  libraryJobs: LibraryJob[];
 }
 
 /** AI-panelen med två flikar: Chatt (en gemensam konversationstråd — behörighets-
@@ -60,6 +62,7 @@ export function AIPanel({
   onToggleActive,
   onRemoveMarker,
   onJumpMarker,
+  libraryJobs,
 }: AIPanelProps) {
   const [tab, setTab] = useState<PanelTab>('chatt');
   const [mode, setMode] = useState<ChatMode>('edit');
@@ -446,6 +449,12 @@ export function AIPanel({
               );
             })}
           </ul>
+        </div>
+      )}
+
+      {tab === 'chatt' && libraryJobs.length > 0 && (
+        <div className="border-t border-slate-200 px-3 py-2 max-h-40 overflow-y-auto">
+          <LibraryJobStatus jobs={libraryJobs} max={3} />
         </div>
       )}
 

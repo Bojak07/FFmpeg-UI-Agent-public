@@ -8,7 +8,7 @@ import { AIPanel } from './components/AIPanel';
 import { MergeDialog } from './components/MergeDialog';
 import { LibraryDialog } from './components/LibraryDialog';
 import { LlmSettingsDialog } from './components/LlmSettingsDialog';
-import type { ClipPatch, EditPlan, GridDivision, LibraryEntry, LlmConfig, Marker, MixerPatch, ProjectState, Selection, TrackState } from './types';
+import type { ClipPatch, EditPlan, GridDivision, LibraryEntry, LibraryJob, LlmConfig, Marker, MixerPatch, ProjectState, Selection, TrackState } from './types';
 
 const API_BASE = '';
 const MAX_TRACKS = 10;
@@ -151,6 +151,21 @@ export default function App() {
   };
   // Ljudbibliotek (globalt, oberoende av projekt)
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryJobs, setLibraryJobs] = useState<LibraryJob[]>([]);
+  const refreshLibraryJobs = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/library/jobs`);
+      if (res.ok) setLibraryJobs(await res.json());
+    } catch {
+      // Behåll senaste status om backendn tillfälligt är otillgänglig.
+    }
+  }, []);
+  const handleLibraryJobStarted = useCallback((job: LibraryJob) => {
+    setLibraryJobs((previous) => [job, ...previous.filter((item) => item.id !== job.id)].slice(0, 50));
+  }, []);
+  const hasActiveLibraryJobs = libraryJobs.some(
+    (job) => job.status === 'pending' || job.status === 'running',
+  );
   // LLM-leverantörskonfig (global) + inställingsdialogen från AI-panelens header
   const [llmOpen, setLlmOpen] = useState(false);
   const [llmConfig, setLlmConfig] = useState<LlmConfig | null>(null);
@@ -174,6 +189,14 @@ export default function App() {
       }
     })();
   }, []);
+  useEffect(() => {
+    void refreshLibraryJobs();
+  }, [refreshLibraryJobs]);
+  useEffect(() => {
+    if (!hasActiveLibraryJobs) return;
+    const timer = window.setInterval(() => void refreshLibraryJobs(), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveLibraryJobs, refreshLibraryJobs]);
   // Format för "Exportera markeringar…" (klipp-zip)
   const [exportFmt, setExportFmt] = useState<'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a'>('wav');
 
@@ -426,6 +449,7 @@ export default function App() {
       );
       if (!res.ok) throw await readError(res, `Redigering misslyckades (${res.status})`);
       applyProject(await res.json());
+      void refreshLibraryJobs();
     });
 
   const handlePrompt = (prompt: string) =>
@@ -452,6 +476,7 @@ export default function App() {
       );
       if (!res.ok) throw await readError(res, `AI-prompt misslyckades (${res.status})`);
       applyProject(await res.json());
+      void refreshLibraryJobs();
     });
 
   const handleBrainstorm = (prompt: string) =>
@@ -1156,6 +1181,7 @@ export default function App() {
                 if (activeTrackId) handleRemoveMarker(activeTrackId, id);
               }}
               onJumpMarker={(t) => seekAll(t + (activeTrack?.offset ?? 0))}
+              libraryJobs={libraryJobs}
             />
           </div>
         ) : (
@@ -1219,6 +1245,8 @@ export default function App() {
           onClose={() => setLibraryOpen(false)}
           onError={(message) => setError(message)}
           onAddToProject={project && activeTrackId ? handleAddLibraryClip : undefined}
+          jobs={libraryJobs}
+          onJobStarted={handleLibraryJobStarted}
         />
       )}
 

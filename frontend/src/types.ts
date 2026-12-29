@@ -39,6 +39,8 @@ export interface BrainstormMessage {
   prompt: string;
   reply: string;
   ideas?: BrainstormIdea[];
+  /** Redigerings-turns från bakgrundsjobb markeras som edit; äldre chat-entries är brainstorm. */
+  mode?: 'brainstorm' | 'edit';
   /** Tidsstämpel för ordning i den gemensamma tråden (saknas på gamla meddelanden) */
   ts?: number | null;
 }
@@ -100,6 +102,10 @@ export interface EditOperation {
   track_ids?: string[] | null;
   /** Biblioteksfil att placera (endast för place-action) */
   lib_id?: string | null;
+  /** Bakgrundsjobb för bibliotekskonvertering */
+  target_format?: 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a';
+  lib_ids?: string[] | null;
+  folder?: string | null;
   /** Målspår: befintligt spår-id eller new_<n> (place/move); annars vilket
    *  spår region-/overall-målet gäller (utan track_id gäller aktivt spår) */
   track_id?: string | null;
@@ -116,6 +122,29 @@ export interface LibraryEntry {
   filename: string;
   /** Mappen som filen kom från (tom för filer utan mapp) */
   folder: string;
+}
+
+export interface LibraryJobFile {
+  /** Biblioteksrelativ källfil (normaliserad WAV) */
+  source: string;
+  /** Exakt sökväg för filen i ZIP-arkivet */
+  output: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  error: string | null;
+}
+
+export interface LibraryJob {
+  id: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  total: number;
+  completed: number;
+  failed: number;
+  error: string | null;
+  created_at: number;
+  finished_at: number | null;
+  download_url: string | null;
+  format: 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a';
+  files: LibraryJobFile[];
 }
 
 export interface EditPlan {

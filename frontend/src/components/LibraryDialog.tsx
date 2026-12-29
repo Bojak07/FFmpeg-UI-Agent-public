@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { LibraryEntry } from '../types';
+import type { LibraryEntry, LibraryJob } from '../types';
+import { filterLibraryEntries, libraryFileType, toggleFilterValue } from '../libraryFilters';
+import { LibraryJobStatus } from './LibraryJobStatus';
 
 interface LibraryDialogProps {
   onClose: () => void;
@@ -7,6 +9,8 @@ interface LibraryDialogProps {
   /** Lägger filen som klipp på det aktiva spåret vid playhead — undefined om
    *  inget projekt/spår är valt (då döljs + -knappen per rad) */
   onAddToProject?: (entry: LibraryEntry) => void;
+  jobs: LibraryJob[];
+  onJobStarted: (job: LibraryJob) => void;
 }
 
 // Backendns fel-svar innehåller en "detail"-text som är mer användbar än en
@@ -23,19 +27,24 @@ async function detailOf(res: Response, fallback: string): Promise<string> {
 
 /** Modal för det globala ljudbiblioteket — import, förhandslyssning, borttag
  *  och placering som klipp på tidslinjen (om ett projekt är öppet). */
-export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialogProps) {
+export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobStarted }: LibraryDialogProps) {
   const [entries, setEntries] = useState<LibraryEntry[]>([]);
   const [busy, setBusy] = useState(false);
+  const [convertBusy, setConvertBusy] = useState(false);
+  const [targetFormat, setTargetFormat] = useState<'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a'>('mp3');
+  const [scope, setScope] = useState<'all' | 'filtered'>('all');
   const [playingId, setPlayingId] = useState<string | null>(null);
-  // Sökfält: matchar ljudnamn och mappnamn — skriver man ett mappnamn visas
-  // alla ljud i den mappen
+  // Sökfält och checkboxfilter gäller både bibliotekslistan och det filtrerade urvalet.
   const [query, setQuery] = useState('');
-  const q = query.trim().toLowerCase();
-  const filtered = q
-    ? entries.filter(
-        (e) => e.name.toLowerCase().includes(q) || e.folder.toLowerCase().includes(q),
-      )
-    : entries;
+  const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
+  const [selectedFileTypes, setSelectedFileTypes] = useState<string[]>([]);
+  const folderOptions = Array.from(new Set(entries.map((e) => e.folder))).sort((a, b) =>
+    a.localeCompare(b),
+  );
+
+  const fileTypes = Array.from(new Set(entries.map((entry) => libraryFileType(entry)))).sort();
+  const filtered = filterLibraryEntries(entries, query, selectedFolders, selectedFileTypes);
+  const hasFilters = selectedFolders.length > 0 || selectedFileTypes.length > 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -97,6 +106,29 @@ export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialo
     }
   };
 
+  const handleConvert = async () => {
+    if (convertBusy || entries.length === 0 || (scope === 'filtered' && filtered.length === 0)) return;
+    setConvertBusy(true);
+    const body: { format: typeof targetFormat; lib_ids?: string[] } = {
+      format: targetFormat,
+    };
+    if (scope === 'filtered') body.lib_ids = filtered.map((entry) => entry.id);
+    try {
+      const res = await fetch('/api/library/convert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(await detailOf(res, `Konvertering kunde inte startas (${res.status})`));
+      const job = (await res.json()) as LibraryJob;
+      onJobStarted(job);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Konverteringen kunde inte startas.');
+    } finally {
+      setConvertBusy(false);
+    }
+  };
+
   const togglePlay = (entry: LibraryEntry) => {
     if (playingId === entry.id) {
       stopPlayback();
@@ -115,13 +147,14 @@ export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialo
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-lg bg-white shadow-xl border border-slate-200 p-4"
+        className="flex h-full w-full flex-col overflow-hidden bg-white px-4 pt-4 sm:h-[90vh] sm:max-w-4xl sm:rounded-lg sm:border sm:border-slate-200 sm:shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="min-h-0 flex-1 overflow-y-auto pb-4">
         <h2 className="text-sm font-semibold text-slate-700">Ljudbibliotek</h2>
         <p className="mt-1 text-xs text-slate-500">
           Biblioteket är globalt — filerna här finns i alla projekt och sparas i appen.
@@ -131,6 +164,119 @@ export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialo
           &quot;använd ljud från mappen Trummor&quot;), så placerar AI:n klippen på spåren
           och arrangerar ljudet.
         </p>
+
+
+        {entries.length > 0 && (
+          <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-700">Filtrera bibliotek</h3>
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedFolders([]);
+                    setSelectedFileTypes([]);
+                  }}
+                  className="text-[10px] font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+                >
+                  Rensa filter
+                </button>
+              )}
+            </div>
+            <fieldset className="mt-2">
+              <legend className="text-[10px] font-medium text-slate-500">Mappar</legend>
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1.5">
+                {folderOptions.map((folder) => (
+                  <label
+                    key={`folder:${folder}`}
+                    className="flex items-center gap-1 text-[11px] text-slate-600"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedFolders.includes(folder)}
+                      onChange={() =>
+                        setSelectedFolders((current) => toggleFilterValue(current, folder))
+                      }
+                      className="h-3.5 w-3.5 accent-indigo-600"
+                    />
+                    <span className="max-w-40 truncate">{folder || 'Utan mapp'}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <fieldset className="mt-2">
+              <legend className="text-[10px] font-medium text-slate-500">Filtyper</legend>
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1.5">
+                {fileTypes.map((fileType) => (
+                  <label
+                    key={fileType}
+                    className="flex items-center gap-1 text-[11px] text-slate-600"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedFileTypes.includes(fileType)}
+                      onChange={() =>
+                        setSelectedFileTypes((current) => toggleFilterValue(current, fileType))
+                      }
+                      className="h-3.5 w-3.5 accent-indigo-600"
+                    />
+                    <span>{fileType === 'unknown' ? 'Okänt' : fileType.toUpperCase()}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <div className="mt-3 border-t border-slate-200 pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-700">Konvertera bibliotek</h3>
+                <span className="text-[10px] text-slate-400">Originalen ändras inte</span>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">
+                Filtrerat urval använder sökfältet och filtren i biblioteket.
+              </p>
+              <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
+                <label className="text-[10px] font-medium text-slate-500 sm:w-40">
+                  Format
+                  <select
+                    value={targetFormat}
+                    onChange={(e) => setTargetFormat(e.target.value as typeof targetFormat)}
+                    className="mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  >
+                    <option value="mp3">MP3</option>
+                    <option value="wav">WAV</option>
+                    <option value="flac">FLAC</option>
+                    <option value="ogg">OGG</option>
+                    <option value="opus">Opus</option>
+                    <option value="m4a">M4A</option>
+                  </select>
+                </label>
+                <label className="text-[10px] font-medium text-slate-500 sm:w-52">
+                  Omfattning
+                  <select
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value as typeof scope)}
+                    className="mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  >
+                    <option value="all">Hela biblioteket ({entries.length})</option>
+                    <option value="filtered">Filtrerat urval ({filtered.length})</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleConvert()}
+                  disabled={convertBusy || (scope === 'filtered' && filtered.length === 0)}
+                  className="w-full rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors sm:w-auto sm:whitespace-nowrap"
+                >
+                  {convertBusy ? 'Startar konvertering…' : 'Starta konvertering i bakgrunden'}
+                </button>
+              </div>
+              {jobs.length > 0 && (
+                <div className="mt-2">
+                  <LibraryJobStatus jobs={jobs} max={3} />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {entries.length > 0 && (
           <div className="mt-3 relative">
@@ -168,10 +314,10 @@ export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialo
           </p>
         ) : filtered.length === 0 ? (
           <p className="mt-3 px-3 py-6 text-center text-xs text-slate-400 italic border border-dashed border-slate-200 rounded-lg">
-            Inga ljud matchar &quot;{query}&quot;.
+            Inga ljud matchar sökningen eller filtren.
           </p>
         ) : (
-          <ul className="mt-3 space-y-1 max-h-64 overflow-y-auto">
+          <ul className="mt-3 space-y-1">
             {filtered.map((e) => (
               <li
                 key={e.id}
@@ -230,12 +376,13 @@ export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialo
           </ul>
         )}
 
-        <div className="mt-4 flex items-center justify-between gap-2">
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white py-3">
           <div className="flex items-center gap-2">
             <button
               onClick={() => fileInputRef.current?.click()}
               disabled={busy}
-              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -247,7 +394,7 @@ export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialo
             <button
               onClick={() => folderInputRef.current?.click()}
               disabled={busy}
-              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-white text-indigo-700 border border-indigo-300 hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-white text-indigo-700 border border-indigo-300 hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               title="Lägg till en hel mapp — undermapparnas struktur bevaras"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -278,7 +425,7 @@ export function LibraryDialog({ onClose, onError, onAddToProject }: LibraryDialo
           />
           <button
             onClick={onClose}
-            className="px-3 py-2 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+            className="px-3 py-2 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
           >
             Stäng
           </button>

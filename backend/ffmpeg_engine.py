@@ -152,6 +152,7 @@ class EditOperation(BaseModel):
         "declick",
         "channel",
         "generate",
+        "convert_library",
     ]
     start_sec: float | None = Field(None, ge=0, description="Starttid i sekunder (trim/cut; begränsar även volume/fade)")
     end_sec: float | None = Field(None, gt=0, description="Sluttid i sekunder (trim/cut; begränsar även volume)")
@@ -177,6 +178,12 @@ class EditOperation(BaseModel):
     track_ids: list[str] | None = Field(
         None, description="Spår-id:n att slå ihop (endast för merge; måste vara enda operationen)")
     lib_id: str | None = Field(None, description="Biblioteksfil att placera (för place)")
+    target_format: ExportFormat = Field(
+        "mp3", description="Målformat för convert_library (standard mp3)")
+    lib_ids: list[str] | None = Field(
+        None, description="Biblioteks-id:n att konvertera (för convert_library; alternativt folder)")
+    folder: str | None = Field(
+        None, description="Biblioteksmapp att konvertera rekursivt (för convert_library; alternativt lib_ids)")
     gen_prompt: str | None = Field(
         None, max_length=400,
         description="Textprompt för ljudgenerering (för generate; engelska ger bäst resultat)")

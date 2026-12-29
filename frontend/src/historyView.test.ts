@@ -67,6 +67,12 @@ describe('splitTimeline', () => {
     expect(chat.map((t) => t.mode)).toEqual(['edit', 'brainstorm']);
   });
 
+  it('bakgrundsjobb från Redigera behåller edit-mode i chatten', () => {
+    const jobTurn = { ...brainstorm('Konvertera biblioteket', 'Startade konvertering', 150), mode: 'edit' as const };
+    const { chat } = splitTimeline([], [jobTurn], null);
+    expect(chat.map((t) => t.mode)).toEqual(['edit']);
+  });
+
   it('Ändringar innehåller alla history-steg (manuella och AI) i ordning', () => {
     const { changes } = splitTimeline(history, [brainstorm('Idé?', 'Svar', 150)], null);
     expect(changes.map((c) => c.step)).toEqual([0, 1, 2]);

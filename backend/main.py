@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import audio_gen
 import audio_stt
+import library_jobs
 import storage
 from ffmpeg_engine import (
     EditOperation,
@@ -165,6 +166,12 @@ class LibraryClipRequest(BaseModel):
     start_sec: float = Field(0.0, ge=0)
 
 
+class LibraryConvertRequest(BaseModel):
+    format: ExportFormat
+    lib_ids: list[str] | None = None
+    folder: str | None = None
+
+
 class MixerPatch(BaseModel):
     muted: bool | None = None
     solo: bool | None = None
@@ -190,7 +197,8 @@ ExamplePlan = {
          "speed_factor": None, "pitch_semitones": None, "echo_delay_ms": None,
          "modulation_type": None, "crush_bits": None, "stereo_factor": None,
          "channel_mode": None, "channel_index": None, "track_ids": None,
-         "lib_id": None, "gen_prompt": None, "track_id": None}
+         "lib_id": None, "target_format": "mp3", "lib_ids": None, "folder": None,
+         "gen_prompt": None, "track_id": None}
     ],
 }
 
@@ -1057,6 +1065,62 @@ def list_library_endpoint():
     return storage.list_library()
 
 
+def _start_library_conversion(
+    fmt: ExportFormat, lib_ids: list[str] | None = None, folder: str | None = None
+) -> dict:
+    try:
+        return library_jobs.start_conversion(
+            library_dir=LIBRARY_DIR, fmt=fmt, lib_ids=lib_ids, folder=folder
+        )
+    except library_jobs.LibraryJobError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+
+
+@app.post("/api/library/convert", status_code=202)
+def convert_library_endpoint(req: LibraryConvertRequest):
+    """Startar en asynkron konvertering utan att röra original eller projekt."""
+    return _start_library_conversion(req.format, req.lib_ids, req.folder)
+
+
+@app.get("/api/library/jobs")
+def list_library_jobs():
+    return library_jobs.list_jobs()
+
+
+@app.get("/api/library/jobs/{job_id}")
+def get_library_job(job_id: str):
+    job = library_jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "Biblioteksjobbet hittades inte.")
+    return job
+
+
+@app.get("/api/library/jobs/{job_id}/zip")
+def download_library_job_zip(job_id: str):
+    job = library_jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "Biblioteksjobbet hittades inte.")
+    if job["status"] != "completed":
+        raise HTTPException(409, "ZIP kan hämtas först när jobbet har slutförts.")
+    files = library_jobs.output_files(job_id)
+    if not files:
+        raise HTTPException(404, "Jobbet har inga konverterade filer att ladda ner.")
+    buf = io.BytesIO()
+    written = 0
+    with zipfile.ZipFile(buf, "w") as zf:
+        for archive_name, path in files:
+            try:
+                zf.write(path, archive_name)
+            except OSError:
+                # Filer kan ha tagits bort manuellt efter att jobbet slutfördes.
+                continue
+            written += 1
+    if not written:
+        raise HTTPException(404, "Inga av jobbens utdatafiler finns kvar.")
+    headers = {"Content-Disposition": f'attachment; filename="library_{job_id}.zip"'}
+    return Response(content=buf.getvalue(), media_type="application/zip", headers=headers)
+
+
 def _library_folder(rel_path: str | None) -> str:
     """Mappar en webbläsares webkitRelativePath ('Trummor/Loopar/kick.wav') till en
     säker biblioteksmapp: bara mappdelen, med ..-/diskletter-segment borta.
@@ -1611,8 +1675,44 @@ def _track_of_clip(proj: dict, clip: dict) -> dict:
     raise HTTPException(404, "Klippet hittades inte")
 
 
+def _apply_library_conversion(project_id: str, plan: EditPlan, prompt: str | None) -> dict:
+    """Startar ett biblioteksjobb utan att skapa ett projekt-ångra-steg.
+
+    Konverteringen är en global chat-turn, inte en tidslinjeredigering. Därför
+    lagras svaret i chat-loggen i stället för i history/undo-index.
+    """
+    op = plan.operations[0]
+    job = _start_library_conversion(op.target_format, op.lib_ids, op.folder)
+    summary = (
+        f"Startade konvertering av {job['total']} biblioteksfiler till "
+        f"{op.target_format.upper()} (jobb {job['id']})."
+    )
+    plan.summary = summary
+    proj = _require_project(project_id)
+    if prompt:
+        proj.setdefault("chat", []).append(
+            {"prompt": prompt, "reply": summary, "ts": time.time(), "mode": "edit"}
+        )
+    _persist(project_id)
+    return _state_response(project_id)
+
+
 def _apply_plan_to_project(project_id: str, track_id: str | None, plan: EditPlan, prompt: str | None = None) -> dict:
     proj = _require_project(project_id)
+    convert_ops = [op for op in plan.operations if op.action == "convert_library"]
+    if len(convert_ops) > 1:
+        raise HTTPException(422, "Använd högst en convert_library-operation i samma plan.")
+    if convert_ops:
+        if len(plan.operations) != 1:
+            raise HTTPException(
+                422,
+                "convert_library måste vara enda operationen i planen och kan inte "
+                "kombineras med klipp- eller spåroperationer.",
+            )
+        # Hanteras före track-/klippmål: konverteringen gäller biblioteket även
+        # när projektet har ett tomt spår eller inget aktivt spår alls.
+        return _apply_library_conversion(project_id, plan, prompt)
+
     # track_id = aktivt spår (standardmål); None = inget spår valt (operationer måste ange track_id)
     track = None
     if track_id is not None:
@@ -2023,7 +2123,7 @@ def apply_ai_prompt(project_id: str, req: PromptRequest):
                     + "\n\nGiltiga action-värden: trim, cut, volume, fade, normalize, speed, "
                     "voice_enhance, remove_silence, merge, place, move, pitch, reverse, "
                     "echo, modulation, distortion, stereo_width, denoise, deesser, "
-                    "declick, channel, generate. "
+                    "declick, channel, generate, convert_library. "
                     "Varje operations mål (i prioritetsordning): clip_id (ett specifikt klipp ur "
                     "klipp-listan ovan), start_sec+end_sec (spårets lokala tid — alla klipp som "
                     "overlappar regionen), eller inget (alla klipp på spåret). En operation kan ha "
@@ -2062,6 +2162,15 @@ def apply_ai_prompt(project_id: str, req: PromptRequest):
                     "new_1/new_2/… för nya spår), start_sec, gain_db och valfri fade_type + "
                     "duration_sec (fade-varaktighet). Använd place när användaren ber om att skapa "
                     "eller arrangera ljud av filerna i biblioteket. "
+                    "convert_library konverterar biblioteksfiler i bakgrunden utan att ändra "
+                    "originalfilerna eller tidslinjen: action convert_library med target_format "
+                    "(wav, mp3, flac, ogg, opus eller m4a; default mp3), valfritt lib_ids "
+                    "(lista med exakta biblioteks-id:n ovan) ELLER folder (en biblioteksmapp, "
+                    "inkluderar undermappar). Ange inte båda valen; utan båda konverteras hela "
+                    "biblioteket. convert_library måste vara enda operationen i planen och har "
+                    "inget clip_id/track_id/region-mål. Den startas asynkront — summary ska "
+                    "beskriva 'Startade konvertering ...' och aldrig påstå att filerna redan är "
+                    "konverterade. "
                     "generate skapar helt nytt ljud via en lokal ljudgenerator (Stable Audio) — "
                     "ingen befintlig fil behövs: action generate med gen_prompt (beskriv ljudet; "
                     "skriv prompten på engelska för bäst resultat, t.ex. 'lo-fi rain loop with "
@@ -2097,7 +2206,8 @@ def apply_ai_prompt(project_id: str, req: PromptRequest):
                     "Skriv summary i dåtid — planen tillämpas direkt efter ditt svar, så den "
                     "beskriver det som utförts (t.ex. 'Sänkte volymen med 20 dB på intervallet "
                     "…'), inte som ett förslag, och be inte om bekräftelse på en åtgärd som "
-                    "redan utförts. "
+                    "redan utförts. För convert_library gäller undantaget att summary ska säga "
+                    "att konverteringen har startats, inte att den är klar. "
                     "Om användaren ställer en fråga om redan utförda åtgärder (t.ex. 'har du "
                     "gjort det?', 'sänkte du ljudet?', 'vad hände?') utan att begära en ny "
                     "ändring: svara med samma JSON-form men operations: [] och skriv svaret i "

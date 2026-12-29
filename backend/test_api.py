@@ -8,6 +8,8 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -22,6 +24,7 @@ os.environ.setdefault("LLM_API_KEY", "test-key")
 
 import audio_gen
 import audio_stt
+import library_jobs
 import main
 import storage
 from ffmpeg_engine import (
@@ -59,6 +62,17 @@ def isolated_db(tmp_path):
     storage.DB_PATH = old
 
 
+@pytest.fixture(autouse=True)
+def isolated_library_jobs(tmp_path, monkeypatch):
+    """Håller jobbregister och exporter borta från andra tester och riktiga data."""
+    monkeypatch.setattr(library_jobs, "EXPORTS_DIR", tmp_path / "exports" / "library")
+    with library_jobs._jobs_lock:
+        library_jobs._jobs.clear()
+    yield
+    with library_jobs._jobs_lock:
+        library_jobs._jobs.clear()
+
+
 @pytest.fixture
 def library(tmp_path, monkeypatch):
     """Isolerat bibliotek så testerna aldrig rör det riktiga workspace/library."""
@@ -75,6 +89,32 @@ def _import_lib(client_, tmp_path: Path, name: str, seconds: float) -> dict:
                            files={"files": (f"{name}.wav", fh, "audio/wav")})
     assert res.status_code == 200, res.text
     return res.json()[-1]
+
+
+def _import_lib_at_path(
+    client_, tmp_path: Path, name: str, rel_path: str, seconds: float = 1.0
+) -> dict:
+    src = make_wav(tmp_path / f"{name}_source.wav", seconds)
+    with src.open("rb") as fh:
+        res = client_.post(
+            "/api/library/import",
+            files=[("files", (Path(rel_path).name, fh, "audio/wav"))],
+            data={"paths": [rel_path]},
+        )
+    assert res.status_code == 200, res.text
+    return res.json()[-1]
+
+
+def _wait_for_library_job(client_, job_id: str, timeout: float = 30.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        res = client_.get(f"/api/library/jobs/{job_id}")
+        assert res.status_code == 200, res.text
+        job = res.json()
+        if job["status"] in ("completed", "failed"):
+            return job
+        time.sleep(0.05)
+    pytest.fail(f"Biblioteksjobbet {job_id} blev inte klart inom {timeout} s")
 
 
 # ── Stubba OpenAI så /prompt kan testas utan nätverk ──────────────────────────
@@ -116,6 +156,19 @@ def project(tmp_path):
 
     yield client, pid, tid
 
+    shutil.rmtree(dest, ignore_errors=True)
+    projects.pop(pid, None)
+
+
+@pytest.fixture
+def empty_project(tmp_path):
+    """Ett tomt projekt för AI-operationer som inte har något klippmål."""
+    res = client.post("/api/projects")
+    assert res.status_code == 200, res.text
+    state = res.json()
+    pid = state["project_id"]
+    dest = main.WORKSPACE / pid
+    yield client, pid, state["tracks"][0]["id"]
     shutil.rmtree(dest, ignore_errors=True)
     projects.pop(pid, None)
 
@@ -1421,6 +1474,190 @@ def test_prompt_generate_without_gen_prompt_gives_422(project, tmp_path):
     res = client_.post(prompt_url(pid), json={"prompt": "generera", "track_id": tid})
     assert res.status_code == 422
     assert "gen_prompt" in res.json()["detail"]
+
+
+# ── Bibliotekskonvertering i bakgrunden ──────────────────────────────────────
+
+
+def test_library_convert_async_preserves_original_and_zip(tmp_path, library, monkeypatch):
+    entry = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.wav")
+    original = library / entry["filename"]
+    original_bytes = original.read_bytes()
+    real_export = library_jobs.export_audio
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocked_export(input_wav, output_file, fmt):
+        started.set()
+        if not release.wait(10):
+            raise RuntimeError("testet släppte inte FFmpeg")
+        real_export(input_wav, output_file, fmt)
+
+    monkeypatch.setattr(library_jobs, "export_audio", blocked_export)
+    res = client.post("/api/library/convert", json={"format": "mp3"})
+    assert res.status_code == 202, res.text
+    job = res.json()
+    assert set(job) == {
+        "id", "status", "total", "completed", "failed", "error",
+        "created_at", "finished_at", "download_url", "format", "files",
+    }
+    assert job["status"] in ("pending", "running")
+    assert job["total"] == 1 and job["completed"] == 0 and job["failed"] == 0
+    assert job["download_url"] is None
+    assert job["format"] == "mp3"
+    assert len(job["files"]) == 1
+    assert job["files"][0]["source"] == entry["filename"]
+    assert job["files"][0]["output"] == Path(entry["filename"]).with_suffix(".mp3").as_posix()
+    assert job["files"][0]["status"] in ("pending", "running")
+    try:
+        assert started.wait(10), "FFmpeg startade inte i bakgrunden"
+        # ZIP är inte tillgänglig medan konverteringen fortfarande körs.
+        assert client.get(f"/api/library/jobs/{job['id']}/zip").status_code == 409
+    finally:
+        release.set()
+
+    final = _wait_for_library_job(client, job["id"])
+    assert final["status"] == "completed"
+    assert final["completed"] == 1 and final["failed"] == 0
+    assert final["error"] is None and final["finished_at"] is not None
+    assert final["download_url"] == f"/api/library/jobs/{job['id']}/zip"
+    assert original.read_bytes() == original_bytes
+
+    relative_output = Path(entry["filename"]).with_suffix(".mp3")
+    assert final["files"] == [{
+        "source": entry["filename"],
+        "output": relative_output.as_posix(),
+        "status": "completed",
+        "error": None,
+    }]
+    output = library_jobs.EXPORTS_DIR / job["id"] / relative_output
+    assert output.is_file() and output.stat().st_size > 0
+    zip_res = client.get(final["download_url"])
+    assert zip_res.status_code == 200, zip_res.text
+    with zipfile.ZipFile(io.BytesIO(zip_res.content)) as zf:
+        assert zf.namelist() == [relative_output.as_posix()]
+        assert zf.read(relative_output.as_posix()) == output.read_bytes()
+    assert job["id"] in {j["id"] for j in client.get("/api/library/jobs").json()}
+    assert client.get("/api/library/jobs/not-a-job").status_code == 404
+
+
+def test_library_convert_validation(tmp_path, library):
+    # Tomt bibliotek och explicit tomt urval är inte samma sak som hela biblioteket.
+    res = client.post("/api/library/convert", json={"format": "mp3"})
+    assert res.status_code == 422
+    entry = _import_lib(client, tmp_path, "kick", 1.0)
+    storage.add_library_entry("lib_bad", "bad.wav", 1.0, "../outside.wav")
+    cases = [
+        ({"format": "mp3", "lib_ids": [entry["id"]], "folder": "Trummor"}, 422),
+        ({"format": "mp3", "lib_ids": ["lib_missing"]}, 404),
+        ({"format": "mp3", "lib_ids": []}, 422),
+        ({"format": "mp3", "folder": "missing"}, 422),
+        ({"format": "mp3", "folder": "../outside"}, 422),
+        ({"format": "mp3", "folder": "/tmp"}, 422),
+        ({"format": "aac"}, 422),
+        ({"format": "mp3", "lib_ids": ["lib_bad"]}, 422),
+    ]
+    for payload, expected in cases:
+        res = client.post("/api/library/convert", json=payload)
+        assert res.status_code == expected, (payload, res.text)
+    assert client.get("/api/library/jobs").json() == []
+
+
+def test_library_convert_folder_and_partial_failure(tmp_path, library, monkeypatch):
+    good = _import_lib_at_path(client, tmp_path, "good", "Trummor/good.wav")
+    bad = _import_lib_at_path(client, tmp_path, "bad", "Trummor/bad.wav")
+    other = _import_lib_at_path(client, tmp_path, "other", "Bas/other.wav")
+    real_export = library_jobs.export_audio
+    bad_source = (library / bad["filename"]).resolve()
+
+    def fail_bad(input_wav, output_file, fmt):
+        if input_wav == bad_source:
+            raise subprocess.CalledProcessError(1, ["ffmpeg"], stderr="synthetic failure")
+        real_export(input_wav, output_file, fmt)
+
+    monkeypatch.setattr(library_jobs, "export_audio", fail_bad)
+    res = client.post("/api/library/convert", json={"format": "mp3", "folder": "Trummor"})
+    assert res.status_code == 202, res.text
+    job = res.json()
+    assert job["total"] == 2  # Bas/other.wav ingår inte i mappvalet
+    final = _wait_for_library_job(client, job["id"])
+    assert final["status"] == "completed"
+    assert final["completed"] == 1 and final["failed"] == 1
+    assert final["error"]
+    files_by_output = {file["output"]: file for file in final["files"]}
+    good_output = Path(good["filename"]).with_suffix(".mp3").as_posix()
+    bad_output = Path(bad["filename"]).with_suffix(".mp3").as_posix()
+    assert files_by_output[good_output]["status"] == "completed"
+    assert files_by_output[bad_output]["status"] == "failed"
+    assert files_by_output[bad_output]["error"]
+    zip_res = client.get(final["download_url"])
+    assert zip_res.status_code == 200, zip_res.text
+    with zipfile.ZipFile(io.BytesIO(zip_res.content)) as zf:
+        assert zf.namelist() == [Path(good["filename"]).with_suffix(".mp3").as_posix()]
+    assert not (
+        library_jobs.EXPORTS_DIR / job["id"] / Path(other["filename"]).with_suffix(".mp3")
+    ).exists()
+
+    # När ingen fil kan konverteras blir jobbstatus failed och ZIP svarar 409.
+    res = client.post(
+        "/api/library/convert", json={"format": "mp3", "lib_ids": [bad["id"]]}
+    )
+    assert res.status_code == 202, res.text
+    failed_job = res.json()
+    final_failed = _wait_for_library_job(client, failed_job["id"])
+    assert final_failed["status"] == "failed"
+    assert final_failed["completed"] == 0 and final_failed["failed"] == 1
+    assert final_failed["download_url"] is None
+    assert client.get(f"/api/library/jobs/{failed_job['id']}/zip").status_code == 409
+    assert [j["id"] for j in client.get("/api/library/jobs").json()] == [
+        failed_job["id"], job["id"]
+    ]
+
+
+def test_ai_convert_library_starts_without_undo_and_rejects_mixed_plan(
+    empty_project, tmp_path, library
+):
+    client_, pid, tid = empty_project
+    entry = _import_lib(client_, tmp_path, "kick", 1.0)
+    _StubClient.content = json.dumps({
+        "summary": "Konverterade biblioteket",
+        "operations": [{
+            "action": "convert_library", "target_format": "mp3", "lib_ids": [entry["id"]]
+        }],
+    })
+    res = client_.post(
+        prompt_url(pid), json={"prompt": "Konvertera biblioteket till MP3", "track_id": tid}
+    )
+    assert res.status_code == 200, res.text
+    state = res.json()
+    assert state["history"] == [] and state["undo_index"] == -1
+    assert t0(state)["clips"] == [] and t0(state)["can_undo"] is False
+    assert len(state["chat"]) == 1
+    assert state["chat"][-1]["mode"] == "edit"
+    reply = state["chat"][-1]["reply"]
+    assert "Startade" in reply and "MP3" in reply
+    job_id = library_jobs.list_jobs()[0]["id"]
+    assert job_id in reply
+    assert _wait_for_library_job(client_, job_id)["status"] == "completed"
+    assert not main._undo_steps_path(pid).exists()
+    system_content = _captured_prompt_calls[-1]["messages"][0]["content"]
+    assert "convert_library" in system_content and "Startade konvertering" in system_content
+
+    before = client_.get(f"/api/projects/{pid}").json()
+    _StubClient.content = json.dumps({
+        "summary": "Blandad plan",
+        "operations": [
+            {"action": "convert_library", "lib_ids": [entry["id"]]},
+            {"action": "volume", "gain_db": -3},
+        ],
+    })
+    res = client_.post(prompt_url(pid), json={"prompt": "Blanda konvertering och volym"})
+    assert res.status_code == 422
+    assert "enda operationen" in res.json()["detail"]
+    after = client_.get(f"/api/projects/{pid}").json()
+    assert after["tracks"] == before["tracks"]
+    assert after["history"] == before["history"]
+    assert len(client_.get("/api/library/jobs").json()) == 1
 
 
 # ── Export ────────────────────────────────────────────────────────────────────
