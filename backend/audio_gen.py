@@ -1,7 +1,7 @@
 """Hämtar AI-genererat ljud från den fristående ljudgeneratorn (audio_server) via HTTP.
 
-Tunga ML-beroenden (torch/diffusers) finns aldrig i klienten — bara standard-HTTP
-(httpx). URL och timeout styrs av miljövariablerna AUDIO_GEN_URL / AUDIO_GEN_TIMEOUT.
+Tunga ML-beroenden (torch/stable-audio-tools) finns aldrig i klienten — bara HTTP
+(httpx2, med httpx-fallback). URL och timeout styrs av miljövariablerna AUDIO_GEN_URL / AUDIO_GEN_TIMEOUT.
 """
 
 import os

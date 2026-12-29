@@ -4,7 +4,8 @@
 Lokal, webbaserad ljudredigerare (likt en förenklad BandLab/Descript) med AI-assisterad
 redigering via prompt.
 - **Ingår:** importera ljud, klippbaserad tidslinje (flera klipp per spår, drag & drop),
-  vågform per spår, markeringar, manuell FFmpeg-redigering, AI-prompt → validerat JSON-EditPlan
+  vågform per klippblock (peaks ur källfilen), markeringar, manuell FFmpeg-redigering,
+  AI-prompt → validerat JSON-EditPlan
   (global chatt per projekt; AI:n kan även flytta klipp mellan spår), ångra/gör om, export,
   globalt ljudbibliotek (manuell placering vid playhead + AI:ns place).
 - **Ute (senare):** moln-DB (SQLite kvar), MIDI, VST, dedikerad AI-`split`-action via prompt
@@ -14,12 +15,13 @@ redigering via prompt.
 - **Backend (`/backend`):** Python 3.11+, FastAPI, Uvicorn, Pydantic v2, `subprocess` mot lokal
   `ffmpeg`/`ffprobe`. Beroenden i `backend/requirements.txt`.
 - **Ljudgenerator (`/audio_server`):** fristående FastAPI-tjänst på en GPU-nod nådd via
-  Tailscale — Stable Audio Open Small (torch/diffusers, `/generate`) **och** Whisper
+  Tailscale — Stable Audio Open Small (`torch` + `stable-audio-tools`, inte diffusers,
+  `/generate`) **och** Whisper
   (`faster-whisper`, `/transcribe`, körs på **CPU**/int8 så den aldrig delar VRAM med
-  Stable Audio). Klienten har aldrig ML-beroenden, bara `httpx` mot `AUDIO_GEN_URL` /
-  `AUDIO_STT_URL`. Egna requirements; se `audio_server/README.md`.
+  Stable Audio). Klienten har aldrig ML-beroenden, bara `httpx2` (med `httpx`-fallback)
+  mot `AUDIO_GEN_URL` / `AUDIO_STT_URL`. Egna requirements; se `audio_server/README.md`.
 - **Frontend (`/frontend`):** TypeScript, React (Vite), Tailwind CSS v4 (via `@tailwindcss/vite`),
-  `wavesurfer.js` (v8 med `RegionsPlugin`).
+  `wavesurfer.js` (v8 — dold ljudmotor per spår; `RegionsPlugin` används inte).
 
 ## Arkitektur- & Kodregler
 1. **Icke-destruktiv filhantering:** originalkällfiler rörs aldrig. Import normaliseras med
@@ -32,7 +34,8 @@ redigering via prompt.
    spårets lokala tid + trim/gain/fade). Spårets ljudfil är en **renderad blandning** (`mix.wav`)
    som renderas om vid varje ändring (`render_track_mix`: per klipp `-ss/-t`-trim → fade →
    volume → `adelay`; `amix …:normalize=0`).
-4. **Verifiering:** `pytest` i `/backend` och `npm run build` i `/frontend` efter kodändringar.
+4. **Verifiering:** `pytest` i `/backend` och `npm run build` + `npm run test` i
+   `/frontend` efter kodändringar.
    Backend-pytest körs parallellt som standard (`backend/pytest.ini` + pytest-xdist; `-n 0` för
    sekventiell körning).
 5. **Arbetsyta:** `WORKSPACE = Path("workspace")` relativ — rör den aldrig i git.
@@ -97,7 +100,7 @@ LLM:en körs via OpenAI-kompatibelt API (`client.chat.completions.create`).
 ### EditPlan v3 (klippmodell)
 Giltiga actions: `trim, cut, volume, fade, normalize, speed, voice_enhance, remove_silence,
 merge, place, move, pitch, reverse, echo, modulation, distortion, stereo_width, denoise,
-deesser, declick, channel, generate`. Varje operationens **mål** (prioritet): `clip_id` (specifikt klipp ur klipp-listan
+deesser, declick, channel, generate, convert_library`. Varje operationens **mål** (prioritet): `clip_id` (specifikt klipp ur klipp-listan
 i systemprompten) → `start_sec`+`end_sec` (spårets lokala tid; alla klipp som overlappar) →
 inget (alla klipp på aktivt spår). **Valfritt `track_id` per operation** anger vilket spår
 region-/overall-målet gäller (place/move: målsårets spår, befintligt id eller `new_<n>`); utan
@@ -130,12 +133,18 @@ AI-handlingar; manuella överlapp frågas i stället om i UI:t, se klipp-endpoin
 `generate` skapar nytt ljud via ljudgeneratorn (`audio_server/`, Stable Audio): `gen_prompt`
 (engelska ger bäst resultat) + `duration_sec` (1–11 s, default 8; klampas i `audio_gen`) +
 `start_sec`/`track_id`/`new_<n>`/`gain_db` — samma målregel som place (utan track_id → `new_1`,
-ingen tyst merge — klippet läggs bara till). `backend/audio_gen.py` (endast httpx) POSTar till
+ingen tyst merge — klippet läggs bara till). `backend/audio_gen.py` (endast httpx2/httpx) POSTar till
 `AUDIO_GEN_URL` (valfritt tillägg — utan URL: kastar `AudioGenNotConfigured` → 503 med
 konfigurationsbesked, inget nätverksförsök; timeout `AUDIO_GEN_TIMEOUT`, default 180 s),
 sparar till `{pid}/gen_{uuid8}.wav` och normaliserar med `normalize_import`;
 nätverksfel → 502 med tydligt svenskt meddelande och hela planens rollback (atomär);
-`merge` måste vara enda operationen (flyttar klipp, se nedan);
+`convert_library` startar ett bakgrundskonverteringsjobb för biblioteket (samma
+`library_jobs.start_conversion` som `POST /api/library/convert`) — måste vara enda
+operationen i planen, har inget klipp-/spårmål och rör varken original eller tidslinje;
+`target_format` (standard `mp3`), valfritt `lib_ids` ELLER `folder` (inte båda; utan
+båda konverteras hela biblioteket). Den skapar inget ångra-steg — svaret loggas i
+`chat` med `mode: "edit"` (`_apply_library_conversion`); `merge` måste vara enda
+operationen (flyttar klipp, se nedan);
 `move` flyttar **ett** klipp (`clip_id` + `track_id` befintligt eller `new_<n>`, valfri ny
 `start_sec`) — utan start_sec behålls klippets **lokala** starttid (samma regel som manuellt
 drag); destinationsspår i `new_<n>` skapas med `MAX_TRACKS`-skydd och namnges "Spår N" efter
@@ -230,6 +239,20 @@ spår/klipp utan renderad mix och utan ångra-steg (tysta spår med `audio_url: 
 - `place` = lägg till klipp (ingen bakning): källan pekar på `library/{filename}`; nytt spår via
   `new_<n>`; `MAX_TRACKS` gäller (10). Systemprompten listar bibliotekets filer (id + namn +
   längd) och varje spårs klipp (id, namn, start, längd, gain om gain ≠ 0).
+- **Bakgrundsjobb (konvertering/effekter):** `POST /api/library/convert`
+  (`LibraryConvertRequest`: obligatoriskt `format`, valfritt `lib_ids`/`folder`) och
+  `POST /api/library/effects` (`LibraryEffectsRequest`: `operations` + `format`
+  (standard `wav`, eller `"original"` = behåll varje fils format), valfritt
+  `lib_ids`/`folder`) returnerar 202 med jobbet; `GET /api/library/jobs`,
+  `GET /api/library/jobs/{job_id}` (status) och `GET /api/library/jobs/{job_id}/zip`
+  (409 tills jobbet är klart). Jobben bor i `backend/library_jobs.py` (trådar, ingen
+  ML/klient-påverkan) och rör aldrig originalen. Effekter gäller **hela filer** —
+  bara `LIBRARY_EFFECT_ACTIONS` (volume/fade/normalize/speed/voice_enhance/
+  remove_silence + ljudeffekterna) och inga mål-/regionfält (`clip_id`, `track_id`,
+  `start_sec`/`end_sec` m.fl. avvisas med 422). UI: `LibraryDialog` (konvertering,
+  UI-standard `mp3`) + `LibraryEffectsPanel`/`LibraryJobStatus`; `App` pollar
+  `/api/library/jobs` var 1 s medan ett jobb är aktivt. AI-vägen är `convert_library`
+  ovan (effekter via AI går bara genom tidslinjen, inte som bibliotekseffekt).
 - **Tester:** isolera biblioteket med `monkeypatch.setattr(main, "LIBRARY_DIR", tmp_path/…)`;
   klippens library-sökvägar löses via `LIBRARY_DIR` så en enda patch räcker.
 
@@ -237,7 +260,7 @@ spår/klipp utan renderad mix och utan ångra-steg (tysta spår med `audio_url: 
 - **Flyt:** mikrofonknapp i AIPanel:s composer → `MediaRecorder` (webm/opus-blob) →
   `POST /api/transcribe` → backendn konverterar till 16 kHz mono WAV (`normalize_for_stt`
   i ffmpeg_engine; ffmpeg läser innehållet, inte filändelsen) → `audio_stt.transcribe`
-  (httpx) → ljudgeneratorns `/transcribe` (Whisper på CPU) → `{text}` fogas in i
+  (`httpx2`/`httpx`) → ljudgeneratorns `/transcribe` (Whisper på CPU) → `{text}` fogas in i
   promptfältet. Kräver secure context (localhost/https) för `getUserMedia`.
 - **`backend/audio_stt.py`** speglar `audio_gen.py`: URL via `AUDIO_STT_URL` (annars ledd
   från `AUDIO_GEN_URL` — samma värd/port), timeout `AUDIO_STT_TIMEOUT` (default 60 s).

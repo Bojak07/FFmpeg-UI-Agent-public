@@ -78,12 +78,12 @@ här, men de är inte MIT-licensierade av detta repo:
 
 | Paket | Licens |
 |---|---|
-| FastAPI, Pydantic, OpenAI Python SDK, pytest | MIT |
-| Uvicorn, python-dotenv, httpx | BSD-3-Clause |
-| python-multipart | Apache-2.0 |
+| FastAPI, Pydantic, pytest, pytest-xdist | MIT |
+| Uvicorn, python-dotenv, httpx2 | BSD-3-Clause |
+| OpenAI Python SDK, python-multipart | Apache-2.0 |
 | PyTorch, torchaudio, soundfile, numpy | BSD-3-Clause |
 | pytorch-lightning, huggingface_hub | Apache-2.0 |
-| React, react-dom, Tailwind CSS, Vite, Vitest | MIT |
+| React, react-dom, Tailwind CSS, Vite, Vitest, @tailwindcss/vite, @vitejs/plugin-react, @types/*, oxlint | MIT |
 | wavesurfer.js | BSD-3-Clause |
 | TypeScript | Apache-2.0 |
 

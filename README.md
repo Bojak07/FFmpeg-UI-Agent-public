@@ -27,8 +27,9 @@ AI-chatten i rörelse — Brainstorming- och Redigera-lägena i AI-panelen:
 - **Mixer per spår**: mute via högtalare-ikon/solo/volym, slå ihop spår, duplicera/döp om/radera projekt
 - **BandLab-lik master-mätare i verktygsraden**: dragbar volymstång med live-nivåfyllning
   + dB-avläsning och master-mute — monitering som inte påverkar exporten
-- **Manuell FFmpeg-verktygsrad**: trimma, klipp bort, volym, fade in/out, normalisera,
-  hastighet, röstförbättring, ta bort tystnad
+- **Manuell FFmpeg-verktygsrad**: trimma till markering, klipp bort markering,
+  normalisera, fade in/out och röstförbättring (volym, hastighet och ta bort tystnad
+  görs via AI-prompten eller bibliotekseffekter, inte via verktygsraden)
 - **AI-assistent med en gemensam chatt per projekt** i två lägen:
   - **Brainstorming** — diskuterar och föreslår (med idé-knappar), ändrar inget
   - **Redigera** — översätter prompten till ett validerat `EditPlan` som körs via FFmpeg
@@ -43,8 +44,9 @@ AI-chatten i rörelse — Brainstorming- och Redigera-lägena i AI-panelen:
 - **Globalt ljudbibliotek** (med mappstöd och sök på namn/mapp) — lägg som klipp vid
   playhead (+ -knapp per rad), låt AI:n placera och arrangera det på spåren, eller
   konvertera/applicera effekter på hela biblioteket eller ett filtrerat urval i bakgrunden
-  (effektresultat hämtas som ZIP i valt format — WAV som standard, även MP3/FLAC/OGG/OPUS/M4A;
-  originalen ändras inte)
+  (resultatet hämtas som ZIP; konverteringens standardformat i UI:t är MP3 och
+  effekternas är WAV — båda kan välja MP3/FLAC/OGG/OPUS/M4A, effekter kan också behålla
+  varje fils originalformat; originalen ändras inte)
 - **Export**: mixa alla hörbara spår till WAV/MP3/FLAC/OGG/OPUS/M4A (AAC), eller
   exportera markeringar som zip (en klippt fil per intervall)
 - **Uppspelning**: simultan uppspelning av alla spår, playhead, loop,
@@ -125,8 +127,9 @@ Uppdaterar du en befintlig nod: `git pull`, installera om beroenden om
 ## Test och build
 
 ```bash
-cd backend  && python -m pytest    # backend-test (90 st)
+cd backend  && python -m pytest    # backend-test (pytest, parallellt via -n auto)
 cd frontend && npm run build       # tsc -b + vite build
+cd frontend && npm run test        # vitest
 cd frontend && npm run lint        # oxlint
 ```
 
@@ -187,7 +190,7 @@ projektkatalog; strukturen persistas i SQLite (`backend/data/projects.db`).
 | | `POST .../tracks/merge` | Slå ihop valda spår (klipp behåller global starttid) |
 | Klipp | `PATCH .../tracks/{tid}/clips/{cid}` | Flytta, trimma, gain, fade |
 | | `POST .../tracks/{tid}/library-clip` | Biblioteksljud som klipp vid `start_sec` (refererar, ingen kopia) |
-| | `POST .../tracks/{tid}/merge-clips` · `DELETE .../clips/{cid}` | Merga ≥2 klipp; ta bort klipp |
+| | `POST .../tracks/{tid}/clips/{cid}/split` · `POST .../tracks/{tid}/merge-clips` · `DELETE .../clips/{cid}` | Dela klipp vid `at_sec`; merga ≥2 klipp; ta bort klipp |
 | AI & redigering | `POST .../tracks/{tid}/edit` | Manuellt `EditPlan` (verktygsraden) |
 | | `POST /api/projects/{id}/prompt` | AI-prompt → `EditPlan` → tillämpas (global chatt; valfritt `track_id` = aktivt spår) |
 | | `POST /api/projects/{id}/brainstorm` | AI-förslag (redigerar inget, loggas i chatten) |
@@ -196,7 +199,10 @@ projektkatalog; strukturen persistas i SQLite (`backend/data/projects.db`).
 | Export | `GET /api/projects/{id}/export?fmt=wav\|mp3\|flac\|ogg\|opus\|m4a` | Mix av hörbara spår |
 | | `POST .../tracks/{tid}/export-selections` | Zip: en klippt fil per intervall |
 | Bibliotek | `GET /api/library` · `POST /api/library/import` · `DELETE /api/library/{id}` | Globalt ljudbibliotek |
-| | `POST /api/library/convert` · `POST /api/library/effects` · `GET /api/library/jobs` | Bakgrundsjobb för konvertering/effekter med ZIP-nedladdning |
+| | `POST /api/library/convert` · `POST /api/library/effects` · `GET /api/library/jobs` | Bakgrundsjobb (202) för konvertering/effekter |
+| | `GET /api/library/jobs/{job_id}` · `GET /api/library/jobs/{job_id}/zip` | Jobbstatus; ZIP-nedladdning när jobbet är klart |
+| LLM & tjänster | `GET /api/llm/config` · `PUT /api/llm/config` · `GET /api/llm/models` | Leverantör/model (nyckeln läses aldrig tillbaka); proxar modellistan |
+| | `GET /api/services` | Config-läge för `audio_gen`/`audio_stt` (ingen nätverksprobe) |
 | Filer | `GET /files/{…}` | Statisk filservering av workspace (ljud-URL:er) |
 
 ## EditPlan
@@ -213,7 +219,7 @@ projektkatalog; strukturen persistas i SQLite (`backend/data/projects.db`).
 Giltiga `action`-värden: `trim`, `cut`, `volume`, `fade`, `normalize`, `speed`,
 `voice_enhance`, `remove_silence`, `merge`, `place`, `move`, `pitch`, `reverse`,
 `echo`, `modulation`, `distortion`, `stereo_width`, `denoise`, `deesser`,
-`declick`, `channel`, `generate`. Ljudeffekterna (`pitch`, `reverse`, `echo`,
+`declick`, `channel`, `generate`, `convert_library`. Ljudeffekterna (`pitch`, `reverse`, `echo`,
 `modulation`, `distortion`, `stereo_width`, `denoise`, `deesser`, `declick`,
 `channel`) processrenderar klippet till ny fil; `generate` skapar ljud via
 ljudgeneratorn.
@@ -222,7 +228,12 @@ Varje operations **mål** (prioritet): `clip_id` (specifikt klipp) →
 `start_sec`+`end_sec` (spårets lokala tid; alla klipp som överlappar) → inget
 (alla klipp på det redigerade spåret). `volume` är additivt dB på klippets
 `gain_db`; `place` lägger till ett biblioteksljud (`lib_id`, målspår eller
-`new_<n>`, `start_sec`); `merge` måste vara enda operationen.
+`new_<n>`, `start_sec`); `merge` måste vara enda operationen. `convert_library`
+konverterar biblioteksfiler i bakgrunden (samma bakgrundsjobb som
+`POST /api/library/convert`) — måste också vara enda operationen, har inget
+klipp-/spårmål och ändrar varken original eller tidslinje; `target_format`
+(standard `mp3`), valfritt `lib_ids` eller `folder` (inte båda; utan båda:
+hela biblioteket).
 
 > Obs: LLM-ändpunkten använder **inte** `response_format` — svaret tolkas i
 > `_parse_plan()` (tolkningsfel → 422). Fullständig semantik: se `AGENTS.md`.

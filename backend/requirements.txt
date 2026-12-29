@@ -1,18 +1,18 @@
-# Backend-beroenden för AI-driven Ljudredigerare (Stadie 1 MVP)
+# Backend-beroenden för AI-driven Ljudredigerare
 # Installera med:  pip install -r requirements.txt
 # Kör API:t med:   uvicorn main:app --reload --port 8000
 #
 # Aktivera gärna repo-root's .venv först — se README.md om python/uvicorn
 # inte finns på PATH (Windows). Alternativt: py -m pip … / py -m uvicorn …
 #
-# Kräv även att ffmpeg/ffprobe finns på PATH (bashlas av ffmpeg_engine.py).
+# Kräv även att ffmpeg/ffprobe finns på PATH (hanteras av ffmpeg_engine.py).
 
 fastapi>=0.115
 uvicorn[standard]>=0.32
 pydantic>=2.9
 openai>=1.55
 python-multipart>=0.0.12
-httpx2>=2.18  # HTTP-mot ljudgeneratorn (audio_server) — backend/audio_gen.py (httpx2 = httpx-efträdaren; audio_gen faller tillbaka på httpx)
+httpx2>=2.18  # HTTP-klient för audio_server (audio_gen.py/audio_stt.py) och modellist-proxyn i main.py (httpx2 = httpx-efträdaren; faller tillbaka på httpx)
 python-dotenv>=0.13  # Läser LLM-konfiguration från backend/.env (kommer transitivt via uvicorn[standard] men listas explicit eftersom den används direkt)
 
 # Test
