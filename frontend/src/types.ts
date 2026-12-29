@@ -98,6 +98,14 @@ export interface EditOperation {
   fade_type?: string | null;
   duration_sec?: number | null;
   speed_factor?: number | null;
+  pitch_semitones?: number | null;
+  echo_delay_ms?: number | null;
+  modulation_type?: 'chorus' | 'flanger' | 'aphaser' | 'vibrato' | 'tremolo' | null;
+  crush_bits?: number | null;
+  sample_rate?: number | null;
+  stereo_factor?: number | null;
+  channel_mode?: 'mono' | 'stereo' | 'swap' | 'extract' | null;
+  channel_index?: number | null;
   /** Spår-id:n att slå ihop (endast för merge-action) */
   track_ids?: string[] | null;
   /** Biblioteksfil att placera (endast för place-action) */
@@ -143,7 +151,10 @@ export interface LibraryJob {
   created_at: number;
   finished_at: number | null;
   download_url: string | null;
-  format: 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a';
+  /** 'original' betyder att varje fil får formatet från sitt originalnamn. */
+  format: 'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a' | 'original';
+  kind: 'convert' | 'effect';
+  operations: EditOperation[];
   files: LibraryJobFile[];
 }
 

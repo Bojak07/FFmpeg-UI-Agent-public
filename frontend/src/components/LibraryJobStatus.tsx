@@ -7,10 +7,40 @@ interface LibraryJobStatusProps {
 
 const STATUS_TEXT: Record<LibraryJob['status'], string> = {
   pending: 'Väntar',
-  running: 'Konverterar',
+  running: 'Bearbetar',
   completed: 'Klar',
   failed: 'Misslyckades',
 };
+
+const EFFECT_LABELS: Record<string, string> = {
+  volume: 'Volym',
+  normalize: 'Normalisera',
+  speed: 'Hastighet',
+  voice_enhance: 'Förbättra tal',
+  remove_silence: 'Ta bort tystnad',
+  pitch: 'Tonhöjd',
+  reverse: 'Baklänges',
+  echo: 'Eko',
+  distortion: 'Bitcrusher',
+  stereo_width: 'Stereobredd',
+  denoise: 'Brusreducering',
+  deesser: 'De-esser',
+  declick: 'Avklickning',
+};
+
+function outputFormat(output: string): string {
+  const extension = output.split('.').pop();
+  return extension && extension !== output ? extension.toUpperCase() : '';
+}
+
+function effectDescription(job: LibraryJob): string {
+  return (job.operations ?? []).map((operation) => {
+    if (operation.action === 'fade') return operation.fade_type === 'out' ? 'Fade out' : 'Fade in';
+    if (operation.action === 'modulation') return `Modulation (${operation.modulation_type ?? 'chorus'})`;
+    if (operation.action === 'channel') return `Kanaler (${operation.channel_mode ?? 'stereo'})`;
+    return EFFECT_LABELS[operation.action] ?? operation.action;
+  }).join(' → ');
+}
 
 /** Kompakt status för biblioteksjobb — används både i biblioteksdialogen och AI-panelen. */
 export function LibraryJobStatus({ jobs, max = 3 }: LibraryJobStatusProps) {
@@ -27,7 +57,9 @@ export function LibraryJobStatus({ jobs, max = 3 }: LibraryJobStatusProps) {
         const progress = job.total > 0 ? Math.round((processed / job.total) * 100) : 0;
         const files = job.files ?? [];
         const completedFiles = files.filter((file) => file.status === 'completed');
-        const format = job.format?.toUpperCase() ?? '';
+        const hasOriginalFormats = job.format === 'original';
+        const format = hasOriginalFormats ? '' : job.format?.toUpperCase() ?? '';
+        const isEffect = job.kind === 'effect';
         return (
           <div key={job.id} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600">
             <div className="flex items-center justify-between gap-2">
@@ -41,13 +73,18 @@ export function LibraryJobStatus({ jobs, max = 3 }: LibraryJobStatusProps) {
                   download
                   className="shrink-0 font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
                 >
-                  Hämta ZIP{format ? ` (${format})` : ''}
+                  Hämta ZIP{hasOriginalFormats ? ' (originalformat)' : format ? ` (${format})` : ''}
                 </a>
               )}
             </div>
+            {isEffect && (
+              <div className="mt-1 text-[10px] text-slate-500">
+                Effekt: <span className="font-semibold text-slate-700">{effectDescription(job) || 'okänd'}</span>
+              </div>
+            )}
             {format && (
               <div className="mt-1 text-[10px] text-slate-500">
-                Målformat: <span className="font-semibold text-slate-700">{format}</span>
+                Målformat: <span className="font-semibold text-slate-700">{hasOriginalFormats ? 'Originalformat per fil' : format}</span>
               </div>
             )}
             {(job.status === 'pending' || job.status === 'running') && (
@@ -58,10 +95,12 @@ export function LibraryJobStatus({ jobs, max = 3 }: LibraryJobStatusProps) {
             {files.length > 0 && (
               <details className="mt-2">
                 <summary className="cursor-pointer text-[10px] font-medium text-indigo-600 hover:text-indigo-800">
-                  Filresultat · {completedFiles.length} i ZIP{format ? ` (${format})` : ''} · {remaining} kvar att konvertera · {job.failed} misslyckade
+                  Filresultat · {completedFiles.length} i ZIP{format ? ` (${format})` : ''} · {remaining} kvar att bearbeta · {job.failed} misslyckade
                 </summary>
                 <div className="mt-1.5 max-h-48 space-y-1 overflow-y-auto pr-1">
-                  {files.map((file) => (
+                  {files.map((file) => {
+                    const fileFormat = outputFormat(file.output) || format;
+                    return (
                     <div key={file.output} className="rounded border border-slate-200 bg-white px-2 py-1.5">
                       <div className="flex items-start justify-between gap-2">
                         <span className="min-w-0 break-all font-medium text-slate-700" title={file.output}>
@@ -77,7 +116,7 @@ export function LibraryJobStatus({ jobs, max = 3 }: LibraryJobStatusProps) {
                           }`}
                         >
                           {file.status === 'completed'
-                            ? `I ZIP${format ? ` · ${format}` : ''}`
+                            ? `I ZIP${fileFormat ? ` · ${fileFormat}` : ''}`
                             : STATUS_TEXT[file.status]}
                         </span>
                       </div>
@@ -88,7 +127,8 @@ export function LibraryJobStatus({ jobs, max = 3 }: LibraryJobStatusProps) {
                         <p className="mt-1 break-words leading-snug text-rose-600">{file.error}</p>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </details>
             )}

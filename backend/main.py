@@ -172,6 +172,13 @@ class LibraryConvertRequest(BaseModel):
     folder: str | None = None
 
 
+class LibraryEffectsRequest(BaseModel):
+    operations: list[EditOperation] = Field(..., min_length=1)
+    format: ExportFormat | Literal["original"] = "wav"
+    lib_ids: list[str] | None = None
+    folder: str | None = None
+
+
 class MixerPatch(BaseModel):
     muted: bool | None = None
     solo: bool | None = None
@@ -1082,6 +1089,21 @@ def convert_library_endpoint(req: LibraryConvertRequest):
     return _start_library_conversion(req.format, req.lib_ids, req.folder)
 
 
+@app.post("/api/library/effects", status_code=202)
+def effects_library_endpoint(req: LibraryEffectsRequest):
+    """Startar sekventiell bearbetning av hela biblioteksfiler i bakgrunden."""
+    try:
+        return library_jobs.start_effects(
+            library_dir=LIBRARY_DIR,
+            operations=req.operations,
+            fmt=req.format,
+            lib_ids=req.lib_ids,
+            folder=req.folder,
+        )
+    except library_jobs.LibraryJobError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+
+
 @app.get("/api/library/jobs")
 def list_library_jobs():
     return library_jobs.list_jobs()
@@ -1104,7 +1126,7 @@ def download_library_job_zip(job_id: str):
         raise HTTPException(409, "ZIP kan hämtas först när jobbet har slutförts.")
     files = library_jobs.output_files(job_id)
     if not files:
-        raise HTTPException(404, "Jobbet har inga konverterade filer att ladda ner.")
+        raise HTTPException(404, "Jobbet har inga färdiga filer att ladda ner.")
     buf = io.BytesIO()
     written = 0
     with zipfile.ZipFile(buf, "w") as zf:

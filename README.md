@@ -41,7 +41,10 @@ AI-chatten i rörelse — Brainstorming- och Redigera-lägena i AI-panelen:
   och AI-turns) med tid och ångra-lägen, åtskild från chatten
 - **Ångra/gör om på projektnivå** — fullständiga snapshots per steg
 - **Globalt ljudbibliotek** (med mappstöd och sök på namn/mapp) — lägg som klipp vid
-  playhead (+ -knapp per rad) eller låt AI:n placera och arrangera det på spåren
+  playhead (+ -knapp per rad), låt AI:n placera och arrangera det på spåren, eller
+  konvertera/applicera effekter på hela biblioteket eller ett filtrerat urval i bakgrunden
+  (effektresultat hämtas som ZIP i valt format — WAV som standard, även MP3/FLAC/OGG/OPUS/M4A;
+  originalen ändras inte)
 - **Export**: mixa alla hörbara spår till WAV/MP3/FLAC/OGG/OPUS/M4A (AAC), eller
   exportera markeringar som zip (en klippt fil per intervall)
 - **Uppspelning**: simultan uppspelning av alla spår, playhead, loop,
@@ -193,6 +196,7 @@ projektkatalog; strukturen persistas i SQLite (`backend/data/projects.db`).
 | Export | `GET /api/projects/{id}/export?fmt=wav\|mp3\|flac\|ogg\|opus\|m4a` | Mix av hörbara spår |
 | | `POST .../tracks/{tid}/export-selections` | Zip: en klippt fil per intervall |
 | Bibliotek | `GET /api/library` · `POST /api/library/import` · `DELETE /api/library/{id}` | Globalt ljudbibliotek |
+| | `POST /api/library/convert` · `POST /api/library/effects` · `GET /api/library/jobs` | Bakgrundsjobb för konvertering/effekter med ZIP-nedladdning |
 | Filer | `GET /files/{…}` | Statisk filservering av workspace (ljud-URL:er) |
 
 ## EditPlan

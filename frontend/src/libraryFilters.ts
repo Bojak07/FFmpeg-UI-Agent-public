@@ -24,7 +24,7 @@ export function toggleFilterValue(values: string[], value: string): string[] {
     : [...values, value];
 }
 
-/** Tomma val betyder "alla"; flera val inom en grupp kombineras med OR. */
+/** Tomt filtypval betyder "alla filtyper"; flera val kombineras med OR. */
 export function filterLibraryEntries(
   entries: LibraryEntry[],
   query: string,

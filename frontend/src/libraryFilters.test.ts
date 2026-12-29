@@ -37,8 +37,18 @@ describe('libraryFileType', () => {
 });
 
 describe('filterLibraryEntries', () => {
-  it('tomma filter visar allt', () => {
+  it('tomt filtypfilter visar allt', () => {
     expect(filterLibraryEntries(entries, '', [], [])).toHaveLength(4);
+  });
+
+  it('när filtren rensas visas alla filer igen', () => {
+    const noMatches = filterLibraryEntries(entries, '', ['', 'Bas'], ['mp3']);
+    expect(noMatches).toHaveLength(0);
+    expect(filterLibraryEntries(entries, '', [], [])).toHaveLength(4);
+  });
+
+  it('filtyp utan match visar inga filer', () => {
+    expect(filterLibraryEntries(entries, '', [], ['opus'])).toHaveLength(0);
   });
 
   it('flera mappar kombineras med OR', () => {

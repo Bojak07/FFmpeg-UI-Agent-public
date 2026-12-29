@@ -1499,12 +1499,14 @@ def test_library_convert_async_preserves_original_and_zip(tmp_path, library, mon
     job = res.json()
     assert set(job) == {
         "id", "status", "total", "completed", "failed", "error",
-        "created_at", "finished_at", "download_url", "format", "files",
+        "created_at", "finished_at", "download_url", "format", "kind", "operations", "files",
     }
     assert job["status"] in ("pending", "running")
     assert job["total"] == 1 and job["completed"] == 0 and job["failed"] == 0
     assert job["download_url"] is None
     assert job["format"] == "mp3"
+    assert job["kind"] == "convert"
+    assert job["operations"] == []
     assert len(job["files"]) == 1
     assert job["files"][0]["source"] == entry["filename"]
     assert job["files"][0]["output"] == Path(entry["filename"]).with_suffix(".mp3").as_posix()
@@ -1612,6 +1614,276 @@ def test_library_convert_folder_and_partial_failure(tmp_path, library, monkeypat
     assert [j["id"] for j in client.get("/api/library/jobs").json()] == [
         failed_job["id"], job["id"]
     ]
+
+
+def _effect_output_name(filename: str, fmt: str = "wav") -> str:
+    path = Path(filename)
+    return path.with_name(f"{path.stem}_effect.{fmt}").as_posix()
+
+
+def test_library_effects_validation_and_selection(tmp_path, library):
+    entry = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.wav")
+    selection = {"lib_ids": [entry["id"]]}
+
+    invalid_operations = [
+        [],
+        [{"action": "trim"}],
+        [{"action": "cut"}],
+        [{"action": "merge"}],
+        [{"action": "place"}],
+        [{"action": "move"}],
+        [{"action": "generate"}],
+        [{"action": "convert_library"}],
+        [{"action": "channel", "channel_mode": "extract"}],
+    ]
+    for operations in invalid_operations:
+        res = client.post(
+            "/api/library/effects", json={**selection, "operations": operations}
+        )
+        assert res.status_code == 422, (operations, res.text)
+
+    forbidden_values = {
+        "clip_id": "clip_1",
+        "track_id": "tr_1",
+        "track_ids": ["tr_1"],
+        "lib_id": entry["id"],
+        "lib_ids": [entry["id"]],
+        "folder": "Trummor",
+        "target_format": "mp3",
+        "gen_prompt": "not whole-file targeting",
+        "start_sec": 0,
+        "end_sec": 1,
+    }
+    for field, value in forbidden_values.items():
+        operation = {"action": "volume", "gain_db": -3, field: value}
+        res = client.post(
+            "/api/library/effects", json={**selection, "operations": [operation]}
+        )
+        assert res.status_code == 422, (field, res.text)
+    # Fältets närvaro ska avvisas även när värdet är null.
+    res = client.post(
+        "/api/library/effects",
+        json={**selection, "operations": [{"action": "reverse", "start_sec": None}]},
+    )
+    assert res.status_code == 422
+
+    invalid_selections = [
+        ({"lib_ids": [entry["id"]], "folder": "Trummor"}, 422),
+        ({"lib_ids": ["lib_missing"]}, 404),
+        ({"lib_ids": []}, 422),
+        ({"folder": "missing"}, 422),
+        ({"folder": "../outside"}, 422),
+    ]
+    for selection_fields, expected in invalid_selections:
+        res = client.post(
+            "/api/library/effects",
+            json={**selection_fields, "operations": [{"action": "reverse"}]},
+        )
+        assert res.status_code == expected, (selection_fields, res.text)
+    res = client.post(
+        "/api/library/effects",
+        json={**selection, "operations": [{"action": "reverse"}], "format": "aac"},
+    )
+    assert res.status_code == 422
+    assert client.get("/api/library/jobs").json() == []
+
+
+def test_library_effects_sequential_preserves_original_and_zip(
+    tmp_path, library, monkeypatch
+):
+    first = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.wav")
+    second = _import_lib_at_path(client, tmp_path, "snare", "Trummor/snare.wav")
+    other = _import_lib_at_path(client, tmp_path, "other", "Bas/other.wav")
+    selected = [first, second]
+    originals = {
+        entry["id"]: (library / entry["filename"]).read_bytes()
+        for entry in [first, second, other]
+    }
+    operations = [
+        {"action": "volume", "gain_db": -6},
+        {"action": "fade", "fade_type": "out", "duration_sec": 0.2},
+    ]
+    real_apply = library_jobs.apply_edit_plan
+    calls = []
+
+    def recording_apply(plan, input_wav, output_wav):
+        calls.append({
+            "source": input_wav,
+            "actions": [operation.action for operation in plan.operations],
+            "operations": [
+                operation.model_dump(exclude_unset=True, exclude_none=True)
+                for operation in plan.operations
+            ],
+        })
+        return real_apply(plan, input_wav, output_wav)
+
+    monkeypatch.setattr(library_jobs, "apply_edit_plan", recording_apply)
+    res = client.post(
+        "/api/library/effects",
+        json={"operations": operations, "folder": "Trummor"},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()
+    assert job["kind"] == "effect" and job["format"] == "wav"
+    assert job["operations"] == operations and job["total"] == 2
+
+    final = _wait_for_library_job(client, job["id"])
+    assert final["status"] == "completed"
+    assert final["completed"] == 2 and final["failed"] == 0
+    assert final["operations"] == operations
+    assert len(calls) == 2
+    assert {call["source"] for call in calls} == {
+        (library / entry["filename"]).resolve() for entry in selected
+    }
+    for call in calls:
+        assert call["actions"] == ["volume", "fade"]
+        assert call["operations"] == operations
+
+    expected_outputs = {_effect_output_name(entry["filename"]) for entry in selected}
+    assert {file["output"] for file in final["files"]} == expected_outputs
+    for entry in [first, second, other]:
+        assert (library / entry["filename"]).read_bytes() == originals[entry["id"]]
+    for output_name in expected_outputs:
+        output = library_jobs.EXPORTS_DIR / job["id"] / output_name
+        assert output.is_file() and output.stat().st_size > 0
+        assert get_audio_duration(output) > 0
+    assert not (
+        library_jobs.EXPORTS_DIR / job["id"] / _effect_output_name(other["filename"])
+    ).exists()
+
+    zip_res = client.get(final["download_url"])
+    assert zip_res.status_code == 200, zip_res.text
+    with zipfile.ZipFile(io.BytesIO(zip_res.content)) as zf:
+        assert set(zf.namelist()) == expected_outputs
+        for output_name in expected_outputs:
+            assert zf.read(output_name) == (
+                library_jobs.EXPORTS_DIR / job["id"] / output_name
+            ).read_bytes()
+
+
+def test_library_effects_mp3_output(tmp_path, library):
+    entry = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.wav")
+    original = (library / entry["filename"]).read_bytes()
+    res = client.post(
+        "/api/library/effects",
+        json={
+            "lib_ids": [entry["id"]],
+            "operations": [{"action": "normalize"}],
+            "format": "mp3",
+        },
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()
+    assert job["format"] == "mp3"
+    final = _wait_for_library_job(client, job["id"])
+    assert final["status"] == "completed"
+    assert final["completed"] == 1 and final["failed"] == 0
+
+    output_name = _effect_output_name(entry["filename"], "mp3")
+    assert [file["output"] for file in final["files"]] == [output_name]
+    output = library_jobs.EXPORTS_DIR / job["id"] / output_name
+    assert _probe_codec(output) == "mp3"
+    assert get_audio_duration(output) > 0
+    assert (library / entry["filename"]).read_bytes() == original
+
+    zip_res = client.get(final["download_url"])
+    assert zip_res.status_code == 200, zip_res.text
+    with zipfile.ZipFile(io.BytesIO(zip_res.content)) as zf:
+        assert zf.namelist() == [output_name]
+        assert zf.read(output_name) == output.read_bytes()
+
+
+def test_library_effects_original_format_per_file(tmp_path, library):
+    mp3 = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.MP3")
+    flac = _import_lib_at_path(client, tmp_path, "snare", "Trummor/snare.FLAC")
+    other = _import_lib_at_path(client, tmp_path, "other", "Bas/other.wav")
+
+    res = client.post(
+        "/api/library/effects",
+        json={
+            "lib_ids": [mp3["id"], flac["id"]],
+            "operations": [{"action": "normalize"}],
+            "format": "original",
+        },
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()
+    assert job["format"] == "original"
+
+    final = _wait_for_library_job(client, job["id"])
+    assert final["status"] == "completed"
+    assert final["completed"] == 2 and final["failed"] == 0
+    mp3_output = _effect_output_name(mp3["filename"], "mp3")
+    flac_output = _effect_output_name(flac["filename"], "flac")
+    assert {file["output"] for file in final["files"]} == {mp3_output, flac_output}
+    assert _probe_codec(library_jobs.EXPORTS_DIR / job["id"] / mp3_output) == "mp3"
+    assert _probe_codec(library_jobs.EXPORTS_DIR / job["id"] / flac_output) == "flac"
+    assert not (
+        library_jobs.EXPORTS_DIR / job["id"] / _effect_output_name(other["filename"])
+    ).exists()
+
+    zip_res = client.get(final["download_url"])
+    assert zip_res.status_code == 200, zip_res.text
+    with zipfile.ZipFile(io.BytesIO(zip_res.content)) as zf:
+        assert set(zf.namelist()) == {mp3_output, flac_output}
+
+
+def test_library_effects_original_format_rejects_unsupported(tmp_path, library):
+    entry = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.aiff")
+    res = client.post(
+        "/api/library/effects",
+        json={
+            "lib_ids": [entry["id"]],
+            "operations": [{"action": "normalize"}],
+            "format": "original",
+        },
+    )
+    assert res.status_code == 422
+    assert "Originalformatet" in res.json()["detail"]
+    assert client.get("/api/library/jobs").json() == []
+
+
+def test_library_effects_partial_failure(tmp_path, library, monkeypatch):
+    good = _import_lib_at_path(client, tmp_path, "good", "Trummor/good.wav")
+    bad = _import_lib_at_path(client, tmp_path, "bad", "Trummor/bad.wav")
+    other = _import_lib_at_path(client, tmp_path, "other", "Bas/other.wav")
+    real_apply = library_jobs.apply_edit_plan
+    bad_source = (library / bad["filename"]).resolve()
+
+    def fail_bad(plan, input_wav, output_wav):
+        if input_wav == bad_source:
+            raise RuntimeError("synthetic effect failure")
+        return real_apply(plan, input_wav, output_wav)
+
+    monkeypatch.setattr(library_jobs, "apply_edit_plan", fail_bad)
+    res = client.post(
+        "/api/library/effects",
+        json={"operations": [{"action": "reverse"}], "folder": "Trummor"},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()
+    final = _wait_for_library_job(client, job["id"])
+    assert final["status"] == "completed"
+    assert final["completed"] == 1 and final["failed"] == 1
+    assert final["error"] and "bearbet" in final["error"]
+
+    files_by_output = {file["output"]: file for file in final["files"]}
+    good_output = _effect_output_name(good["filename"])
+    bad_output = _effect_output_name(bad["filename"])
+    assert files_by_output[good_output]["status"] == "completed"
+    assert files_by_output[bad_output]["status"] == "failed"
+    assert files_by_output[bad_output]["error"]
+    assert not (
+        library_jobs.EXPORTS_DIR / job["id"] / bad_output
+    ).exists()
+    assert not (
+        library_jobs.EXPORTS_DIR / job["id"] / _effect_output_name(other["filename"])
+    ).exists()
+
+    zip_res = client.get(final["download_url"])
+    assert zip_res.status_code == 200, zip_res.text
+    with zipfile.ZipFile(io.BytesIO(zip_res.content)) as zf:
+        assert zf.namelist() == [good_output]
 
 
 def test_ai_convert_library_starts_without_undo_and_rejects_mixed_plan(

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { LibraryEntry, LibraryJob } from '../types';
 import { filterLibraryEntries, libraryFileType, toggleFilterValue } from '../libraryFilters';
 import { LibraryJobStatus } from './LibraryJobStatus';
+import { LibraryEffectsPanel } from './LibraryEffectsPanel';
 
 const LIBRARY_PAGE_SIZE = 25;
 
@@ -35,7 +36,8 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
   const [busy, setBusy] = useState(false);
   const [convertBusy, setConvertBusy] = useState(false);
   const [targetFormat, setTargetFormat] = useState<'wav' | 'mp3' | 'flac' | 'ogg' | 'opus' | 'm4a'>('mp3');
-  const [scope, setScope] = useState<'all' | 'filtered'>('all');
+  // null följer sök-/filterurvalet; en Set är ett explicit, anpassat urval.
+  const [selectedAudioIds, setSelectedAudioIds] = useState<Set<string> | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   // Sökfält och checkboxfilter gäller både bibliotekslistan och det filtrerade urvalet.
   const [query, setQuery] = useState('');
@@ -51,7 +53,10 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
   const currentPage = Math.min(page, pageCount - 1);
   const pageStart = currentPage * LIBRARY_PAGE_SIZE;
   const visibleEntries = filtered.slice(pageStart, pageStart + LIBRARY_PAGE_SIZE);
-  const hasFilters = selectedFolders.length > 0 || selectedFileTypes.length > 0;
+  const hasFilters = query.trim().length > 0 || selectedFolders.length > 0 || selectedFileTypes.length > 0;
+  const activeSelectedIds = selectedAudioIds ?? new Set(filtered.map((entry) => entry.id));
+  const selectedEntries = entries.filter((entry) => activeSelectedIds.has(entry.id));
+  const selectedCount = selectedEntries.length;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -63,6 +68,21 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
     setPlayingId(null);
   };
 
+  const toggleAudioSelected = (id: string) => {
+    setSelectedAudioIds((current) => {
+      const next = new Set(current ?? filtered.map((entry) => entry.id));
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectAllFiltered = () => {
+    setSelectedAudioIds(new Set(filtered.map((entry) => entry.id)));
+  };
+
+  const deselectAll = () => setSelectedAudioIds(new Set<string>());
+
   // Ladda listan en gång vid öppning; stanna ljudet vid stängning
   useEffect(() => {
     void (async () => {
@@ -70,6 +90,7 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
         const res = await fetch('/api/library');
         if (res.ok) {
           setEntries(await res.json());
+          setSelectedAudioIds(null);
           setPage(0);
         }
       } catch {
@@ -111,6 +132,9 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
       if (!res.ok) throw new Error(await detailOf(res, `Kunde inte ta bort filen (${res.status})`));
       if (playingId === entry.id) stopPlayback();
       setEntries(await res.json());
+      setSelectedAudioIds((current) =>
+        current ? new Set([...current].filter((id) => id !== entry.id)) : null,
+      );
       setPage(0);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Kunde inte ta bort filen.');
@@ -120,12 +144,12 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
   };
 
   const handleConvert = async () => {
-    if (convertBusy || entries.length === 0 || (scope === 'filtered' && filtered.length === 0)) return;
+    if (convertBusy || selectedCount === 0) return;
     setConvertBusy(true);
-    const body: { format: typeof targetFormat; lib_ids?: string[] } = {
+    const body: { format: typeof targetFormat; lib_ids: string[] } = {
       format: targetFormat,
+      lib_ids: selectedEntries.map((entry) => entry.id),
     };
-    if (scope === 'filtered') body.lib_ids = filtered.map((entry) => entry.id);
     try {
       const res = await fetch('/api/library/convert', {
         method: 'POST',
@@ -170,93 +194,25 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
         <div className="min-h-0 flex-1 overflow-y-auto pb-4">
         <h2 className="text-sm font-semibold text-slate-700">Ljudbibliotek</h2>
         <p className="mt-1 text-xs text-slate-500">
-          Biblioteket är globalt — filerna här finns i alla projekt och sparas i appen.
-          Mappuppladdning bevarar undermapparnas struktur. Använd + -knappen på en rad
-          för att lägga ljudet som klipp på tidslinjen vid playhead, eller skriv en
-          instruktion i AI-chatten (t.ex. &quot;lägg trumfan på spår 1 vid 0 s&quot; eller
-          &quot;använd ljud från mappen Trummor&quot;), så placerar AI:n klippen på spåren
-          och arrangerar ljudet.
+          Biblioteket är globalt och kan användas i alla projekt. Mappuppladdning bevarar
+          undermapparnas struktur. När ett projekt är öppet kan du använda +-knappen på en rad
+          för att lägga ljudet som klipp vid playhead, eller be AI:n i chatten att placera ljudet
+          på spåren.
         </p>
 
 
         {entries.length > 0 && (
-          <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-700">Filtrera bibliotek</h3>
-              {hasFilters && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedFolders([]);
-                    setSelectedFileTypes([]);
-                    setPage(0);
-                  }}
-                  className="text-[10px] font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
-                >
-                  Rensa filter
-                </button>
-              )}
-            </div>
-            <fieldset className="mt-2">
-              <legend className="text-[10px] font-medium text-slate-500">Mappar</legend>
-              <details className="mt-1">
-                <summary className="cursor-pointer text-[11px] font-medium text-indigo-600 hover:text-indigo-800">
-                  Välj mappar ({folderOptions.length})
-                  {selectedFolders.length > 0 ? ` · ${selectedFolders.length} valda` : ''}
-                </summary>
-                <div className="mt-1 flex max-h-40 flex-wrap gap-x-3 gap-y-1.5 overflow-y-auto pr-1">
-                  {folderOptions.map((folder) => (
-                    <label
-                      key={`folder:${folder}`}
-                      className="flex items-center gap-1 text-[11px] text-slate-600"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selectedFolders.includes(folder)}
-                        onChange={() => {
-                          setSelectedFolders((current) => toggleFilterValue(current, folder));
-                          setPage(0);
-                        }}
-                        className="h-3.5 w-3.5 accent-indigo-600"
-                      />
-                      <span className="max-w-40 truncate">{folder || 'Utan mapp'}</span>
-                    </label>
-                  ))}
-                </div>
-              </details>
-            </fieldset>
-            <fieldset className="mt-2">
-              <legend className="text-[10px] font-medium text-slate-500">Filtyper</legend>
-              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1.5">
-                {fileTypes.map((fileType) => (
-                  <label
-                    key={fileType}
-                    className="flex items-center gap-1 text-[11px] text-slate-600"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedFileTypes.includes(fileType)}
-                      onChange={() => {
-                        setSelectedFileTypes((current) => toggleFilterValue(current, fileType));
-                        setPage(0);
-                      }}
-                      className="h-3.5 w-3.5 accent-indigo-600"
-                    />
-                    <span>{fileType === 'unknown' ? 'Okänt' : fileType.toUpperCase()}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <div className="mt-3 border-t border-slate-200 pt-3">
+          <div>
+            <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-slate-700">Konvertera bibliotek</h3>
-                <span className="text-[10px] text-slate-400">Originalen ändras inte</span>
+                <span className="text-[10px] text-slate-600">Resultatet hämtas som ZIP</span>
               </div>
-              <p className="mt-1 text-[10px] text-slate-500">
-                Filtrerat urval använder sökfältet och filtren i biblioteket.
+              <p className="mt-1 text-[10px] text-slate-600">
+                Skapar konverterade kopior av {selectedCount} fil{selectedCount === 1 ? '' : 'er'} i valt format. Originalen och biblioteket ändras inte.
               </p>
               <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
-                <label className="text-[10px] font-medium text-slate-500 sm:w-40">
+                <label className="text-[10px] font-medium text-slate-600 sm:w-40">
                   Format
                   <select
                     value={targetFormat}
@@ -271,73 +227,168 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
                     <option value="m4a">M4A</option>
                   </select>
                 </label>
-                <label className="text-[10px] font-medium text-slate-500 sm:w-52">
-                  Omfattning
-                  <select
-                    value={scope}
-                    onChange={(e) => setScope(e.target.value as typeof scope)}
-                    className="mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                  >
-                    <option value="all">Hela biblioteket ({entries.length})</option>
-                    <option value="filtered">Filtrerat urval ({filtered.length})</option>
-                  </select>
-                </label>
                 <button
                   type="button"
                   onClick={() => void handleConvert()}
-                  disabled={convertBusy || (scope === 'filtered' && filtered.length === 0)}
+                  disabled={convertBusy || selectedCount === 0}
                   className="w-full rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors sm:w-auto sm:whitespace-nowrap"
                 >
-                  {convertBusy ? 'Startar konvertering…' : 'Starta konvertering i bakgrunden'}
+                  {convertBusy
+                    ? 'Startar konvertering…'
+                    : `Konvertera ${selectedCount} fil${selectedCount === 1 ? '' : 'er'} till ${targetFormat.toUpperCase()}`}
                 </button>
               </div>
-              {jobs.length > 0 && (
-                <details className="mt-2">
-                  <summary className="cursor-pointer text-[11px] font-medium text-indigo-600 hover:text-indigo-800">
-                    Konverteringar ({jobs.length})
-                  </summary>
-                  <div className="mt-2 max-h-60 overflow-y-auto pr-1">
-                    <LibraryJobStatus jobs={jobs} max={3} />
-                  </div>
-                </details>
-              )}
             </div>
+
+            <LibraryEffectsPanel
+              libIds={selectedEntries.map((entry) => entry.id)}
+              selectedCount={selectedCount}
+              onError={onError}
+              onJobStarted={onJobStarted}
+            />
+
+            {jobs.length > 0 && (
+              <details className="mt-2">
+                <summary className="cursor-pointer text-[11px] font-medium text-indigo-600 hover:text-indigo-800">
+                  Biblioteksjobb ({jobs.length})
+                </summary>
+                <div className="mt-2 max-h-60 overflow-y-auto pr-1">
+                  <LibraryJobStatus jobs={jobs} max={3} />
+                </div>
+              </details>
+            )}
           </div>
         )}
 
         {entries.length > 0 && (
-          <div className="mt-3 relative">
-            <svg
-              width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-            >
-              <circle cx="11" cy="11" r="7" />
-              <line x1="16.5" y1="16.5" x2="21" y2="21" />
-            </svg>
-            <input
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setPage(0);
-              }}
-              placeholder="Sök på ljudnamn eller mappnamn (t.ex. Trummor)…"
-              className="w-full pl-7 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 text-slate-700 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:border-transparent"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery('');
-                  setPage(0);
-                }}
-                title="Rensa sökningen"
-                className="absolute right-2 top-1/2 -translate-y-1/2 px-0.5 text-slate-400 hover:text-slate-600 transition-colors"
-              >
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <path d="M18 6L6 18M6 6l12 12" />
+          <div className="mt-3">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-700">Filtrera bibliotek</h3>
+                {hasFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery('');
+                      setSelectedFolders([]);
+                      setSelectedFileTypes([]);
+                      setPage(0);
+                    }}
+                    className="text-[10px] font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+                  >
+                    Rensa filter
+                  </button>
+                )}
+              </div>
+              <div className="relative mt-2">
+                <svg
+                  width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <line x1="16.5" y1="16.5" x2="21" y2="21" />
                 </svg>
-              </button>
-            )}
+                <input
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setPage(0);
+                  }}
+                  placeholder="Sök på ljudnamn eller mappnamn (t.ex. Trummor)…"
+                  className="w-full pl-7 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:border-transparent"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery('');
+                      setPage(0);
+                    }}
+                    title="Rensa sökningen"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 px-0.5 text-slate-400 hover:text-slate-600 transition-colors"
+                  >
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                      <path d="M18 6L6 18M6 6l12 12" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+              <fieldset className="mt-2">
+                <legend className="text-[10px] font-medium text-slate-500">Mappar</legend>
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-[11px] font-medium text-indigo-600 hover:text-indigo-800">
+                    Välj mappar ({folderOptions.length})
+                    {selectedFolders.length > 0 ? ` · ${selectedFolders.length} valda` : ''}
+                  </summary>
+                  <div className="mt-1 flex max-h-40 flex-wrap gap-x-3 gap-y-1.5 overflow-y-auto pr-1">
+                    {folderOptions.map((folder) => (
+                      <label
+                        key={`folder:${folder}`}
+                        className="flex items-center gap-1 text-[11px] text-slate-600"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedFolders.includes(folder)}
+                          onChange={() => {
+                            setSelectedFolders((current) => toggleFilterValue(current, folder));
+                            setPage(0);
+                          }}
+                          className="h-3.5 w-3.5 accent-indigo-600"
+                        />
+                        <span className="max-w-40 truncate">{folder || 'Utan mapp'}</span>
+                      </label>
+                    ))}
+                  </div>
+                </details>
+              </fieldset>
+              <fieldset className="mt-2">
+                <legend className="text-[10px] font-medium text-slate-500">Filtyper</legend>
+                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1.5">
+                  {fileTypes.map((fileType) => (
+                    <label
+                      key={fileType}
+                      className="flex items-center gap-1 text-[11px] text-slate-600"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedFileTypes.includes(fileType)}
+                        onChange={() => {
+                          setSelectedFileTypes((current) => toggleFilterValue(current, fileType));
+                          setPage(0);
+                        }}
+                        className="h-3.5 w-3.5 accent-indigo-600"
+                      />
+                      <span>{fileType === 'unknown' ? 'Okänt' : fileType.toUpperCase()}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600">
+                {selectedAudioIds === null ? 'Filtrerat urval' : 'Valt urval'} · {selectedCount} fil{selectedCount === 1 ? '' : 'er'}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={selectAllFiltered}
+                  disabled={filtered.length === 0}
+                  title="Välj alla ljud som matchar sökningen och filtren"
+                  className="rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Välj alla filtrerade ({filtered.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={deselectAll}
+                  disabled={selectedCount === 0}
+                  className="rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Avmarkera alla
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -357,6 +408,13 @@ export function LibraryDialog({ onClose, onError, onAddToProject, jobs, onJobSta
                 key={e.id}
                 className="flex items-center gap-2 px-2 py-1.5 rounded border border-slate-200 bg-white text-xs text-slate-600 group"
               >
+                <input
+                  type="checkbox"
+                  checked={activeSelectedIds.has(e.id)}
+                  onChange={() => toggleAudioSelected(e.id)}
+                  aria-label={`Välj ${e.name}`}
+                  className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                />
                 <button
                   onClick={() => togglePlay(e)}
                   className="w-7 h-7 shrink-0 flex items-center justify-center rounded-full bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition-colors"

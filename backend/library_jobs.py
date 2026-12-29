@@ -1,4 +1,4 @@
-"""Bakgrundsjobb för konvertering av filer i det globala ljudbiblioteket.
+"""Bakgrundsjobb för konvertering och effekter på biblioteksfiler.
 
 Jobben lever bara i minnet i den här processen. Efter en backend-omstart finns
 redan skrivna filer kvar, men de gamla jobbregistren och deras nedladdningslänkar
@@ -10,20 +10,49 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 import storage
-from ffmpeg_engine import EXPORT_CODECS, ExportFormat, export_audio
+from ffmpeg_engine import (
+    EditOperation,
+    EditPlan,
+    EXPORT_CODECS,
+    ExportFormat,
+    apply_edit_plan,
+    export_audio,
+)
 
 
 EXPORTS_DIR = Path("workspace") / "exports" / "library"
 _MAX_RECENT_JOBS = 50
 _JOB_ID_RE = re.compile(r"^job_[0-9a-f]{32}$")
+LibraryJobFormat = ExportFormat | Literal["original"]
+_ORIGINAL_FORMAT_BY_EXTENSION: dict[str, ExportFormat] = {
+    ".wav": "wav",
+    ".wave": "wav",
+    ".mp3": "mp3",
+    ".flac": "flac",
+    ".ogg": "ogg",
+    ".opus": "opus",
+    ".m4a": "m4a",
+}
+
+LIBRARY_EFFECT_ACTIONS = frozenset({
+    "volume", "fade", "normalize", "speed", "voice_enhance", "remove_silence",
+    "pitch", "reverse", "echo", "modulation", "distortion", "stereo_width",
+    "denoise", "deesser", "declick", "channel",
+})
+_FORBIDDEN_EFFECT_FIELDS = frozenset({
+    "clip_id", "track_id", "track_ids", "lib_id", "lib_ids", "folder",
+    "target_format", "gen_prompt", "start_sec", "end_sec",
+})
 
 
 class LibraryJobError(Exception):
@@ -36,11 +65,12 @@ class LibraryJobError(Exception):
 
 
 @dataclass(frozen=True)
-class _ConversionItem:
+class _JobItem:
     source: Path
     output_name: str
     archive_name: str
     library_path: str
+    format: ExportFormat
 
 
 @dataclass
@@ -48,7 +78,9 @@ class _Job:
     id: str
     total: int
     output_dir: Path
-    format: ExportFormat
+    format: LibraryJobFormat
+    kind: str = "convert"
+    operations: list[dict] = field(default_factory=list)
     status: str = "pending"
     completed: int = 0
     failed: int = 0
@@ -65,7 +97,7 @@ class _Job:
 
 _jobs: dict[str, _Job] = {}
 _jobs_lock = threading.RLock()
-_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="library-convert")
+_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="library-jobs")
 
 
 def _public_job(job: _Job) -> dict:
@@ -81,6 +113,8 @@ def _public_job(job: _Job) -> dict:
         "finished_at": job.finished_at,
         "download_url": f"/api/library/jobs/{job.id}/zip" if can_download else None,
         "format": job.format,
+        "kind": job.kind,
+        "operations": [dict(operation) for operation in job.operations],
         "files": [dict(file) for file in job.files],
     }
 
@@ -169,6 +203,20 @@ def _select_entries(
     return selected
 
 
+def _original_format(entry: dict) -> ExportFormat:
+    """Läser originalfilens format före normaliseringen till biblioteks-WAV."""
+    name = entry.get("name") or ""
+    extension = PurePosixPath(name.replace("\\", "/")).suffix.lower()
+    fmt = _ORIGINAL_FORMAT_BY_EXTENSION.get(extension)
+    if fmt is None:
+        shown = extension or "okänt format"
+        raise _unsafe(
+            f"Originalformatet för '{name}' ({shown}) stöds inte. "
+            "Välj ett utdataformat i stället."
+        )
+    return fmt
+
+
 def _failure_text(exc: Exception) -> str:
     if isinstance(exc, subprocess.CalledProcessError):
         detail = (exc.stderr or "").strip()
@@ -178,7 +226,7 @@ def _failure_text(exc: Exception) -> str:
 
 
 def _set_file_result(
-    job: _Job, item: _ConversionItem, status: str, error: str | None = None
+    job: _Job, item: _JobItem, status: str, error: str | None = None
 ) -> None:
     result = next(file for file in job.files if file["output"] == item.output_name)
     result["status"] = status
@@ -191,9 +239,11 @@ def _set_error(job: _Job, failures: list[str], extra: str | None = None) -> None
         job.error = None
         return
     if job.completed:
-        summary = f"{job.failed} av {job.total} filer misslyckades; {job.completed} konverterades."
+        verb = "konverterades" if job.kind == "convert" else "bearbetades"
+        summary = f"{job.failed} av {job.total} filer misslyckades; {job.completed} {verb}."
     else:
-        summary = f"Ingen fil kunde konverteras ({job.failed} av {job.total} misslyckades)."
+        verb = "konverteras" if job.kind == "convert" else "bearbetas"
+        summary = f"Ingen fil kunde {verb} ({job.failed} av {job.total} misslyckades)."
     job.error = summary + (" " + messages[0] if messages else "")
 
 
@@ -201,19 +251,19 @@ def _finish_job_if_done(job: _Job) -> None:
     """Slutför jobbet när samtliga filuppgifter har hanterats."""
     if job.remaining != 0 or job.finished_at is not None:
         return
-    # En delvis lyckad konvertering är completed; failed reserveras för noll output.
+    # En delvis lyckad biblioteksbearbetning är completed; failed reserveras för noll output.
     job.status = "completed" if job.completed > 0 else "failed"
     job.finished_at = time.time()
     _set_error(job, job.failures)
 
 
-def _convert_item(
+def _process_item(
     job_id: str,
-    item: _ConversionItem,
-    fmt: ExportFormat,
+    item: _JobItem,
     output_dir: Path,
+    plan: EditPlan | None = None,
 ) -> None:
-    """Konverterar en fil och registrerar alltid resultatet under jobbets lås."""
+    """Bearbetar en fil och registrerar alltid resultatet under jobbets lås."""
     with _jobs_lock:
         job = _jobs.get(job_id)
         if job is None:
@@ -226,7 +276,16 @@ def _convert_item(
         if output.resolve() == item.source.resolve():
             raise OSError("Utdatafilen får inte ersätta originalet.")
         output.parent.mkdir(parents=True, exist_ok=True)
-        export_audio(item.source, output, fmt)
+        if plan is None:
+            export_audio(item.source, output, item.format)
+        elif item.format == "wav":
+            apply_edit_plan(plan, item.source, output)
+        else:
+            # Effekterna renderas som WAV internt; koda först när hela kedjan är klar.
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                effected = Path(tmp_dir) / "effect.wav"
+                apply_edit_plan(plan, item.source, effected)
+                export_audio(effected, output, item.format)
         if not output.is_file() or output.stat().st_size == 0:
             raise OSError("FFmpeg skapade ingen utdatafil.")
     except Exception as exc:  # varje fil isoleras; andra filer fortsätter
@@ -253,35 +312,43 @@ def _convert_item(
         _finish_job_if_done(job)
 
 
-def start_conversion(
+def _start_job(
     *,
     library_dir: Path,
-    fmt: ExportFormat,
-    lib_ids: list[str] | None = None,
-    folder: str | None = None,
+    fmt: LibraryJobFormat,
+    lib_ids: list[str] | None,
+    folder: str | None,
+    kind: str,
+    operations: list[dict],
+    plan: EditPlan | None,
 ) -> dict:
-    """Validerar urvalet och startar konverteringen utan att vänta på FFmpeg."""
-    if not isinstance(fmt, str) or fmt not in EXPORT_CODECS:
+    """Validerar urvalet och startar ett biblioteksjobb utan att vänta på FFmpeg."""
+    if fmt != "original" and (not isinstance(fmt, str) or fmt not in EXPORT_CODECS):
         raise _unsafe(f"Ogiltigt exportformat: {fmt}.")
     entries = storage.list_library()
     selected = _select_entries(entries, lib_ids, folder)
 
-    items: list[_ConversionItem] = []
+    items: list[_JobItem] = []
     output_names: set[str] = set()
     for entry in selected:
         source, parts = _source_path(library_dir, entry["filename"])
         relative = PurePosixPath(*parts)
-        output_name = relative.with_suffix(f".{fmt}").as_posix()
+        item_fmt = _original_format(entry) if fmt == "original" else fmt
+        if kind == "effect":
+            output_name = relative.with_name(f"{relative.stem}_effect.{item_fmt}").as_posix()
+        else:
+            output_name = relative.with_suffix(f".{item_fmt}").as_posix()
         output_key = output_name.casefold() if os.name == "nt" else output_name
         if output_key in output_names:
             raise _unsafe("Flera valda filer ger samma utdatasökväg.")
         output_names.add(output_key)
         items.append(
-            _ConversionItem(
+            _JobItem(
                 source=source,
                 output_name=output_name,
                 archive_name=output_name,
                 library_path=relative.as_posix(),
+                format=item_fmt,
             )
         )
 
@@ -296,6 +363,8 @@ def start_conversion(
         total=len(items),
         output_dir=output_dir,
         format=fmt,
+        kind=kind,
+        operations=operations,
         remaining=len(items) + 1,  # +1 för starten/coordinatorn
         files=[
             {
@@ -313,7 +382,7 @@ def start_conversion(
         submitted = 0
         try:
             for item in items:
-                _executor.submit(_convert_item, job_id, item, fmt, output_dir)
+                _executor.submit(_process_item, job_id, item, output_dir, plan)
                 submitted += 1
         except Exception as exc:
             # Ej skickade filer blir explicit misslyckade; redan skickade uppgifter
@@ -332,3 +401,71 @@ def start_conversion(
             _finish_job_if_done(job)
         # Arbetstrådarna kan inte ändra jobbet medan detta lås hålls.
         return _public_job(job)
+
+
+def start_conversion(
+    *,
+    library_dir: Path,
+    fmt: ExportFormat,
+    lib_ids: list[str] | None = None,
+    folder: str | None = None,
+) -> dict:
+    """Startar en asynkron konvertering utan att röra original eller projekt."""
+    return _start_job(
+        library_dir=library_dir,
+        fmt=fmt,
+        lib_ids=lib_ids,
+        folder=folder,
+        kind="convert",
+        operations=[],
+        plan=None,
+    )
+
+
+def _effect_operation_dicts(operations: list[EditOperation]) -> list[dict]:
+    if not operations:
+        raise _unsafe("Ange minst en operation för bibliotekseffekter.")
+    sanitized: list[dict] = []
+    for index, operation in enumerate(operations, start=1):
+        if operation.action not in LIBRARY_EFFECT_ACTIONS:
+            raise _unsafe(
+                f"Åtgärden '{operation.action}' är inte tillåten för bibliotekseffekter."
+            )
+        forbidden = _FORBIDDEN_EFFECT_FIELDS.intersection(operation.model_fields_set)
+        if forbidden:
+            names = ", ".join(sorted(forbidden))
+            raise _unsafe(
+                f"Operation {index} får inte ange mål eller region för hela filer: {names}."
+            )
+        if (
+            operation.action == "channel"
+            and operation.channel_mode == "extract"
+            and operation.channel_index is None
+        ):
+            raise _unsafe("channel/extract kräver channel_index (0-baserad kanal).")
+        # Exclude unset/defaults så metadata inte innehåller t.ex. target_format=mp3
+        # eller null-värden för fält som inte alls ingick i API-anropet.
+        sanitized.append(operation.model_dump(exclude_unset=True, exclude_none=True))
+    return sanitized
+
+
+def start_effects(
+    *,
+    library_dir: Path,
+    operations: list[EditOperation],
+    lib_ids: list[str] | None = None,
+    folder: str | None = None,
+    fmt: LibraryJobFormat = "wav",
+) -> dict:
+    """Startar sekventiell bearbetning; original väljer format per biblioteksfil."""
+    sanitized = _effect_operation_dicts(operations)
+    plan = EditPlan(summary="Applicera effekter på hela biblioteksfiler", operations=operations)
+    return _start_job(
+        library_dir=library_dir,
+        fmt=fmt,
+        lib_ids=lib_ids,
+        folder=folder,
+        kind="effect",
+        operations=sanitized,
+        plan=plan,
+    )
