@@ -175,6 +175,47 @@ class EditOperation(BaseModel):
     channel_mode: Literal["mono", "stereo", "swap", "extract"] | None = Field(
         None, description="Kanaläge (för channel): konvertera, byta plats vänster/höger eller extrahera kanal")
     channel_index: int | None = Field(None, ge=0, le=7, description="0-baserad kanal att extrahera (för channel extract)")
+    # Konfigurerbara effektparametrar (biblioteks-UI:t; LLM-planer kan också
+    # ange dem). None = motorns historiska förval, så gamla planer beter sig
+    # oförändrat.
+    loudness_i: float | None = Field(
+        None, ge=-70, le=-5, description="Integrerad ljusstyrka i LUFS (för normalize/voice_enhance; default -16)")
+    true_peak_db: float | None = Field(
+        None, ge=-9, le=0, description="Maximal true peak i dBTP (för normalize/voice_enhance; default -1.5)")
+    loudness_range: float | None = Field(
+        None, ge=1, le=50, description="Loudness range i LU (för normalize/voice_enhance; default 11)")
+    highpass_freq: float | None = Field(
+        None, ge=20, le=1000, description="Highpass-gräns i Hz (för voice_enhance; default 80)")
+    compressor_threshold_db: float | None = Field(
+        None, ge=-60, le=0, description="Kompressor-tröskel i dB (för voice_enhance; default -18)")
+    compressor_ratio: float | None = Field(
+        None, ge=1, le=20, description="Kompressor-kvot (för voice_enhance; default 3)")
+    silence_threshold_db: float | None = Field(
+        None, ge=-80, le=0, description="Tystnads-tröskel i dB (för remove_silence; default -40)")
+    silence_start_duration: float | None = Field(
+        None, ge=0, le=10, description="Minsta tystnads-längd vid start i s (för remove_silence; default 0.2)")
+    silence_stop_duration: float | None = Field(
+        None, ge=0, le=10, description="Minsta tystnads-längd vid stopp i s (för remove_silence; default 0.4)")
+    echo_in_gain: float | None = Field(
+        None, ge=0, le=1, description="In-gain för eko (för echo; default 0.8)")
+    echo_out_gain: float | None = Field(
+        None, ge=0, le=1, description="Out-gain för eko (för echo; default 0.9)")
+    echo_decay: float | None = Field(
+        None, ge=0, le=1, description="Eko-svansens avklingning (för echo; default 0.3)")
+    modulation_rate: float | None = Field(
+        None, ge=0.1, le=20, description="Modulationsfrekvens i Hz (för modulation; förval beror på typ)")
+    modulation_depth: float | None = Field(
+        None, ge=0, le=100, description="Modulationsstyrka (för modulation; tolkas per typ — se _run_single_op)")
+    noise_reduction: float | None = Field(
+        None, ge=0.01, le=97, description="Brusreducering i dB (för denoise; default 12)")
+    noise_floor_db: float | None = Field(
+        None, ge=-80, le=-20, description="Brusgolv i dB (för denoise; default -50)")
+    deesser_intensity: float | None = Field(
+        None, ge=0, le=1, description="De-esser-intensitet (för deesser; default 0.5)")
+    deesser_max: float | None = Field(
+        None, ge=0, le=1, description="Maximal de-essing (för deesser; default 0.5)")
+    declick_window: float | None = Field(
+        None, ge=10, le=100, description="Fönsterstorlek för avklickning (för declick; default 55)")
     track_ids: list[str] | None = Field(
         None, description="Spår-id:n att slå ihop (endast för merge; måste vara enda operationen)")
     lib_id: str | None = Field(None, description="Biblioteksfil att placera (för place)")
@@ -206,6 +247,16 @@ class EditOperation(BaseModel):
         s = v.strip().lower().replace("-", "_").replace(" ", "_")
         normalized = {"fade_in": "in", "fadein": "in", "fade_out": "out", "fadeout": "out"}.get(s, s)
         return normalized if normalized in ("in", "out") else v
+
+    @field_validator("target_format", mode="before")
+    @classmethod
+    def _default_null_target_format(cls, v: object) -> object:
+        """Modellerna kopierar ExamplePlan:s fullständiga fältlista och sätter
+        fält som inte gäller för operationen till null — även target_format,
+        trots att det har default. Ett explicit null ignorerar defaulten i
+        Pydantic, så null mappas till defaulten 'mp3' i stället för att hela
+        planen fallerar. Endast convert_library läser fältet."""
+        return "mp3" if v is None else v
 
 
 class EditPlan(BaseModel):
@@ -320,6 +371,15 @@ def trim_clip(input_wav: Path, output_wav: Path, start: float, end: float) -> No
     subprocess.run(cmd, capture_output=True, text=True, check=True)
 
 
+def _loudnorm_af(op: EditOperation) -> str:
+    """loudnorm-filter för normalize/voice_enhance; saknade fält = förval."""
+    return (
+        f"loudnorm=I={op.loudness_i if op.loudness_i is not None else -16}"
+        f":TP={op.true_peak_db if op.true_peak_db is not None else -1.5}"
+        f":LRA={op.loudness_range if op.loudness_range is not None else 11}"
+    )
+
+
 def _run_single_op(op: EditOperation, src: Path, dst: Path) -> None:
     total_dur = get_audio_duration(src)
 
@@ -386,19 +446,30 @@ def _run_single_op(op: EditOperation, src: Path, dst: Path) -> None:
 
     elif op.action == "normalize":
         # loudnorm arbetar internt i 192 kHz; sampla tillbaka till projektstandarden
-        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100", "-c:a", "pcm_s16le", str(dst)]
+        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", f"{_loudnorm_af(op)},aresample=44100", "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "speed":
         factor = op.speed_factor or 1.0
         cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", f"atempo={factor}", "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "voice_enhance":
-        af = ("highpass=f=80,acompressor=threshold=-18dB:ratio=3:attack=5:release=50,"
-              "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100")
+        af = (
+            f"highpass=f={op.highpass_freq if op.highpass_freq is not None else 80},"
+            f"acompressor=threshold={op.compressor_threshold_db if op.compressor_threshold_db is not None else -18}dB:"
+            f"ratio={op.compressor_ratio if op.compressor_ratio is not None else 3}:attack=5:release=50,"
+            f"{_loudnorm_af(op)},aresample=44100"
+        )
         cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", af, "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "remove_silence":
-        af = "silenceremove=start_periods=1:start_duration=0.2:start_threshold=-40dB:stop_periods=-1:stop_duration=0.4:stop_threshold=-40dB"
+        threshold = op.silence_threshold_db if op.silence_threshold_db is not None else -40
+        af = (
+            f"silenceremove=start_periods=1:"
+            f"start_duration={op.silence_start_duration if op.silence_start_duration is not None else 0.2}:"
+            f"start_threshold={threshold}dB:stop_periods=-1:"
+            f"stop_duration={op.silence_stop_duration if op.silence_stop_duration is not None else 0.4}:"
+            f"stop_threshold={threshold}dB"
+        )
         cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", af, "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "pitch":
@@ -421,21 +492,39 @@ def _run_single_op(op: EditOperation, src: Path, dst: Path) -> None:
         # klippet blir därmed något längre; processrenderingen räknar om längden.
         delay = int(op.echo_delay_ms or 250)
         cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af",
-               f"aecho=0.8:0.9:{delay}:0.3", "-c:a", "pcm_s16le", str(dst)]
+               f"aecho={op.echo_in_gain if op.echo_in_gain is not None else 0.8}:"
+               f"{op.echo_out_gain if op.echo_out_gain is not None else 0.9}:{delay}:"
+               f"{op.echo_decay if op.echo_decay is not None else 0.3}",
+               "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "modulation":
         # Chorus/aphaser får explicita gains så att torrsignalen behålls
         # (defaultarna dämpar ~6 dB); flanger/vibrato/tremolo är level-neutrala
-        # med sina defaults.
-        fx = {
-            "chorus": "chorus=1.0:0.7:25:0.4:0.5:8",
-            "flanger": "flanger",
-            "aphaser": "aphaser=in_gain=1:out_gain=0.74:delay=3:decay=0.4:speed=0.5",
-            "vibrato": "vibrato",
-            "tremolo": "tremolo",
-        }
-        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af",
-               fx[op.modulation_type or "chorus"], "-c:a", "pcm_s16le", str(dst)]
+        # med sina defaults. modulation_rate/depth tolkas per typ:
+        # chorus: speeds/depths; flanger: speed/depth (0-10); aphaser:
+        # speed/decay (0-0.99); vibrato/tremolo: f/d (0-1). Värden klampas
+        # till filtret tillåtna intervall.
+        mod_type = op.modulation_type or "chorus"
+        rate = op.modulation_rate
+        depth = op.modulation_depth
+        if mod_type == "chorus":
+            fx = (f"chorus=in_gain=1.0:out_gain=0.7:delays=25:decays=0.4:"
+                  f"speeds={rate if rate is not None else 0.5}:"
+                  f"depths={depth if depth is not None else 8}")
+        elif mod_type == "flanger":
+            fx = (f"flanger=speed={min(rate, 10) if rate is not None else 0.5}:"
+                  f"depth={min(depth, 10) if depth is not None else 2}")
+        elif mod_type == "aphaser":
+            fx = (f"aphaser=in_gain=1:out_gain=0.74:delay=3:"
+                  f"decay={min(depth, 0.99) if depth is not None else 0.4}:"
+                  f"speed={min(rate, 2) if rate is not None else 0.5}")
+        elif mod_type == "vibrato":
+            fx = f"vibrato=f={rate if rate is not None else 5}:d={min(depth, 1) if depth is not None else 0.5}"
+        elif mod_type == "tremolo":
+            fx = f"tremolo=f={rate if rate is not None else 5}:d={min(depth, 1) if depth is not None else 0.5}"
+        else:
+            raise ValueError(f"Okänd modulation_type: {mod_type}")
+        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", fx, "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "distortion":
         # mix=0 (hel wet) och aa=0: acrusher:s defaults (mix=0.5, aa=0.5) gör
@@ -455,14 +544,22 @@ def _run_single_op(op: EditOperation, src: Path, dst: Path) -> None:
                f"extrastereo=m={m}", "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "denoise":
-        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", "afftdn", "-c:a", "pcm_s16le", str(dst)]
+        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af",
+               f"afftdn=nr={op.noise_reduction if op.noise_reduction is not None else 12}:"
+               f"nf={op.noise_floor_db if op.noise_floor_db is not None else -50}",
+               "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "deesser":
-        # i=0 (default) är passivt — 0.5 ger en diskret -4.5 dB på sibilans.
-        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", "deesser=i=0.5", "-c:a", "pcm_s16le", str(dst)]
+        # i=0 (filterts default) är passivt — 0.5 ger en diskret -4.5 dB på sibilans.
+        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af",
+               f"deesser=i={op.deesser_intensity if op.deesser_intensity is not None else 0.5}:"
+               f"m={op.deesser_max if op.deesser_max is not None else 0.5}",
+               "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "declick":
-        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af", "adeclick,adeclip", "-c:a", "pcm_s16le", str(dst)]
+        cmd = [ffmpeg_bin(), "-y", "-i", str(src), "-af",
+               f"adeclick=w={op.declick_window if op.declick_window is not None else 55},adeclip",
+               "-c:a", "pcm_s16le", str(dst)]
 
     elif op.action == "channel":
         mode = op.channel_mode or "stereo"

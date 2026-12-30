@@ -249,8 +249,13 @@ spår/klipp utan renderad mix och utan ångra-steg (tysta spår med `audio_url: 
   ML/klient-påverkan) och rör aldrig originalen. Effekter gäller **hela filer** —
   bara `LIBRARY_EFFECT_ACTIONS` (volume/fade/normalize/speed/voice_enhance/
   remove_silence + ljudeffekterna) och inga mål-/regionfält (`clip_id`, `track_id`,
-  `start_sec`/`end_sec` m.fl. avvisas med 422). UI: `LibraryDialog` (konvertering,
-  UI-standard `mp3`) + `LibraryEffectsPanel`/`LibraryJobStatus`; `App` pollar
+  `start_sec`/`end_sec` m.fl. avvisas med 422). Flera operationer i ett anrop
+  körs sekventiellt (kedja). De flesta effekter tar valfria parametrar
+  (`loudness_i`, `echo_decay`, `modulation_rate/depth`, `noise_reduction`, …;
+  `None` = motorns förval). UI: `LibraryDialog` (konvertering,
+  UI-standard `mp3`) + `LibraryEffectsPanel`/`LibraryJobStatus` — panelen bygger
+  en kedja (lägg till/redigera/flytta/ta bort steg) och exponerar parametrarna;
+  kedjelista-beskrivningar i `libraryEffects.ts`. `App` pollar
   `/api/library/jobs` var 1 s medan ett jobb är aktivt. AI-vägen är `convert_library`
   ovan (effekter via AI går bara genom tidslinjen, inte som bibliotekseffekt).
 - **Tester:** isolera biblioteket med `monkeypatch.setattr(main, "LIBRARY_DIR", tmp_path/…)`;

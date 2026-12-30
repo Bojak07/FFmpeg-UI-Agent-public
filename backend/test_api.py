@@ -1761,6 +1761,44 @@ def test_library_effects_sequential_preserves_original_and_zip(
             ).read_bytes()
 
 
+def test_library_effects_configurable_parameters_chain(tmp_path, library):
+    # Kedjan körs sekventiellt på hela filen; konfigurerade värden (inte bara
+    # förval) ska passera valideringen och jobbet ska slutföras.
+    entry = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.wav")
+    operations = [
+        {"action": "normalize", "loudness_i": -23, "true_peak_db": -1.0, "loudness_range": 7},
+        {"action": "voice_enhance", "highpass_freq": 100,
+         "compressor_threshold_db": -20, "compressor_ratio": 4},
+        {"action": "remove_silence", "silence_threshold_db": -30,
+         "silence_start_duration": 0.1, "silence_stop_duration": 0.3},
+        {"action": "echo", "echo_delay_ms": 300, "echo_in_gain": 0.6,
+         "echo_out_gain": 0.5, "echo_decay": 0.4},
+        {"action": "modulation", "modulation_type": "flanger",
+         "modulation_rate": 1.2, "modulation_depth": 4},
+        {"action": "denoise", "noise_reduction": 20, "noise_floor_db": -45},
+        {"action": "deesser", "deesser_intensity": 0.8, "deesser_max": 0.7},
+        {"action": "declick", "declick_window": 30},
+    ]
+    res = client.post(
+        "/api/library/effects",
+        json={"lib_ids": [entry["id"]], "operations": operations},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()
+    assert job["operations"] == operations
+    final = _wait_for_library_job(client, job["id"])
+    assert final["status"] == "completed"
+    assert final["completed"] == 1 and final["failed"] == 0
+
+    # Parametervärden utanför filtret tillåtna intervall avvisas.
+    res = client.post(
+        "/api/library/effects",
+        json={"lib_ids": [entry["id"]],
+              "operations": [{"action": "normalize", "loudness_i": -3}]},
+    )
+    assert res.status_code == 422
+
+
 def test_library_effects_mp3_output(tmp_path, library):
     entry = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.wav")
     original = (library / entry["filename"]).read_bytes()
@@ -1791,6 +1829,31 @@ def test_library_effects_mp3_output(tmp_path, library):
     with zipfile.ZipFile(io.BytesIO(zip_res.content)) as zf:
         assert zf.namelist() == [output_name]
         assert zf.read(output_name) == output.read_bytes()
+
+
+def test_library_effects_channel_extract_with_default_index(tmp_path, library):
+    # UI:ts "Extrahera kanal" skickar channel_index: 0 som default direkt
+    # vid lägesbyte (tidigare visades 0 men skickades inte → 422).
+    entry = _import_lib_at_path(client, tmp_path, "kick", "Trummor/kick.wav")
+    res = client.post(
+        "/api/library/effects",
+        json={
+            "lib_ids": [entry["id"]],
+            "operations": [{"action": "channel", "channel_mode": "extract", "channel_index": 0}],
+        },
+    )
+    assert res.status_code == 202, res.text
+    final = _wait_for_library_job(client, res.json()["id"])
+    assert final["status"] == "completed"
+    assert final["completed"] == 1 and final["failed"] == 0
+
+    output = library_jobs.EXPORTS_DIR / final["id"] / _effect_output_name(entry["filename"])
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "stream=channels", "-of", "json", str(output)],
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(probe.stdout)["streams"][0]["channels"] == 1
 
 
 def test_library_effects_original_format_per_file(tmp_path, library):
@@ -2121,6 +2184,21 @@ def test_parse_plan_normalizes_fade_type_variants():
     # Helt ogiltigt värde ger fortfarande valideringsfel
     with pytest.raises(Exception):
         plan_with("nope")
+
+
+def test_parse_plan_tolerates_null_target_format():
+    # Modeller kopierar ExamplePlan:s fullständiga fältlista och sätter
+    # irrelevanta fält till null — target_format har default men Pydantic
+    # ignorerar den vid explicit null, så null måste mappas till defaulten.
+    plan = main._parse_plan(json.dumps({
+        "summary": "s",
+        "operations": [
+            {"action": "place", "lib_id": "lib_1", "start_sec": 0.0, "target_format": None},
+            {"action": "volume", "gain_db": -12.0, "target_format": None},
+            {"action": "convert_library", "target_format": "flac"},
+        ],
+    }))
+    assert [op.target_format for op in plan.operations] == ["mp3", "mp3", "flac"]
 
 
 def test_parse_plan_extracts_json_from_prose():

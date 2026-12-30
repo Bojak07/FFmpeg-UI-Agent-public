@@ -106,6 +106,26 @@ export interface EditOperation {
   stereo_factor?: number | null;
   channel_mode?: 'mono' | 'stereo' | 'swap' | 'extract' | null;
   channel_index?: number | null;
+  /** Konfigurerbara effektparametrar — saknat/null = motorns förval */
+  loudness_i?: number | null;
+  true_peak_db?: number | null;
+  loudness_range?: number | null;
+  highpass_freq?: number | null;
+  compressor_threshold_db?: number | null;
+  compressor_ratio?: number | null;
+  silence_threshold_db?: number | null;
+  silence_start_duration?: number | null;
+  silence_stop_duration?: number | null;
+  echo_in_gain?: number | null;
+  echo_out_gain?: number | null;
+  echo_decay?: number | null;
+  modulation_rate?: number | null;
+  modulation_depth?: number | null;
+  noise_reduction?: number | null;
+  noise_floor_db?: number | null;
+  deesser_intensity?: number | null;
+  deesser_max?: number | null;
+  declick_window?: number | null;
   /** Spår-id:n att slå ihop (endast för merge-action) */
   track_ids?: string[] | null;
   /** Biblioteksfil att placera (endast för place-action) */
